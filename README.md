@@ -74,7 +74,7 @@ Covers the compiler, the refusal of writes, and the queue: fewer slots produce a
 | `POST` | `/api/load` | `{ "people": 12, "slots": 100, "question": "Which berth has the longest average delay?" }` |
 | `GET` | `/api/metrics` | Current pool, cache counts, and recent latency |
 | `GET` | `/health` | `{ "ok": true }` |
-| `GET` | `/api/health` | `{ "ok": true, "gateway": false, "budgetMs": 100, "pool": { ... } }` |
+| `GET` | `/api/health` | `{ "ok": true, "model": null, "budgetMs": 100, "pool": { ... } }` |
 
 `people` is clamped to 1–1,000 and `slots` to 1–200. A second load measurement while one is running returns 429.
 
@@ -93,4 +93,4 @@ npm run build
 PORT=3000 npm start
 ```
 
-Questions the compiler does not know can be sent to the cheapest current OpenAI chat model when `OPENAI_BASE_URL` and `OPENAI_API_KEY` are set on the service. The load run does not call it. Without those variables, `gateway` in `/api/health` stays `false` and unknown questions return the compiler hint.
+Questions the compiler does not know are sent to OpenAI `gpt-6-luna` when `OPENAI_API_KEY` is set. Set `OPENAI_MODEL` to use a different model id. The load run does not call it. Without a key, `model` in `/api/health` stays `null` and unknown questions return the compiler hint.

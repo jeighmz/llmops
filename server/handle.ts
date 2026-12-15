@@ -1,6 +1,6 @@
 import type { Timing } from "./ask.ts";
 import { ask } from "./ask.ts";
-import { gatewayConfigured } from "./model.ts";
+import { activeModel } from "./model.ts";
 import { GENERATION_BUDGET_MS } from "../shared/latency.ts";
 import { httpError, statusOf } from "./http.ts";
 import { runLoad } from "./load.ts";
@@ -57,7 +57,7 @@ export async function handle(req: Request, ip = "local"): Promise<Response> {
       const metrics = snapshot();
       return json({
         ok: true,
-        gateway: gatewayConfigured(),
+        model: activeModel(),
         budgetMs: GENERATION_BUDGET_MS,
         pool: metrics.pool,
       });
