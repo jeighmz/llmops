@@ -276,21 +276,8 @@ td.num {
   stroke-dasharray: 2 4;
 }
 
-.chart .model {
-  fill: none;
-  stroke: var(--ink);
-  stroke-width: 1.75;
-  stroke-linejoin: miter;
-}
-
 .chart .measured {
   fill: var(--tide);
-}
-
-.chart .here {
-  fill: var(--fog);
-  stroke: var(--ink);
-  stroke-width: 1.5;
 }
 
 .people {
@@ -363,6 +350,21 @@ input[type="range"]::-moz-range-thumb {
   border-bottom-color: var(--tide);
 }
 
+.execute {
+  margin-top: 20px;
+  padding: 8px 16px;
+  border: 0;
+  border-radius: 0;
+  background: var(--ink);
+  color: var(--fog);
+  cursor: pointer;
+}
+
+.execute:disabled {
+  cursor: progress;
+  opacity: 0.45;
+}
+
 .live {
   margin: 16px 0 0;
 }
@@ -408,27 +410,71 @@ input[type="range"]::-moz-range-thumb {
   margin: 0;
   padding: 0;
   max-height: 14rem;
+  max-width: 100%;
+  min-width: 0;
   overflow: auto;
   font-variant-numeric: tabular-nums;
-  font-size: 0.92rem;
+  font-size: max(11px, 0.92rem);
 }
 
 .log li {
-  display: grid;
-  grid-template-columns: 5.6rem minmax(0, 1fr);
-  gap: 8px;
-  min-width: 0;
+  display: flex;
+  flex-flow: row nowrap;
+  align-items: baseline;
+  column-gap: 8px;
+  width: max-content;
+  min-width: 100%;
   padding: 8px 0;
   border-bottom: 1px solid var(--line);
+  white-space: nowrap;
 }
 
-.log li span:last-child {
-  min-width: 0;
-  overflow-wrap: anywhere;
+.log li > span {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
-.log li.failed {
+.log li > span:first-child {
+  color: var(--muted);
+}
+
+.log li.failed,
+.log li.failed > span:first-child {
   color: var(--warn);
+}
+
+.log li .pending {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.15em;
+}
+
+.log li .spinner {
+  display: inline-block;
+  width: 0.7rem;
+  height: 0.7rem;
+  border: 1.5px solid var(--line);
+  border-top-color: var(--tide);
+  border-radius: 50%;
+  animation: log-spin 0.7s linear infinite;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@keyframes log-spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .note {
@@ -477,20 +523,14 @@ input[type="range"]::-moz-range-thumb {
   .caption {
     max-width: calc(100vw - 40px);
   }
-
-  .log li {
-    display: block;
-  }
-
-  .log li span {
-    display: block;
-    min-width: 0;
-    overflow-wrap: anywhere;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
   * {
     scroll-behavior: auto;
+  }
+
+  .log li .spinner {
+    animation: none;
   }
 }

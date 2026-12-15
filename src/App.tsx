@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { sumCallCostUsd } from "../shared/cost.ts";
 import { EXAMPLES } from "../shared/examples.ts";
-import { DEFAULT_PEOPLE, DEFAULT_SLOTS, MAX_PEOPLE, SLOT_CHOICES, expectedP95 } from "../shared/latency.ts";
+import { DEFAULT_PEOPLE, DEFAULT_SLOTS, MAX_PEOPLE, SLOT_CHOICES } from "../shared/latency.ts";
 import { Chart } from "./Chart.tsx";
 import { formatMs, formatUsd } from "./format.ts";
 
@@ -91,6 +91,17 @@ function traceLine(entry: TraceEntry): string {
   return `${timing}${price}`;
 }
 
+/** One row per person, in user order. Missing traces stay pending until the poll fills them in. */
+function orderedPeople(log: RunLog): Array<{ user: number; entry: TraceEntry | null }> {
+  const byUser = new Map<number, TraceEntry>();
+  for (const entry of log.entries) byUser.set(entry.user, entry);
+  const count = Number.isFinite(log.people) ? Math.max(0, Math.floor(log.people)) : 0;
+  return Array.from({ length: count }, (_, index) => {
+    const user = index + 1;
+    return { user, entry: byUser.get(user) ?? null };
+  });
+}
+
 function modelName(answer: Answer | null): string {
   if (!answer) return "—";
   if (answer.model) return answer.model;
@@ -128,74 +139,46 @@ export function App() {
   const requestRef = useRef({ people, slots, question: measuredQuestion });
   requestRef.current = { people, slots, question: measuredQuestion };
   const inflight = useRef(false);
-  const pending = useRef(false);
   const shownRunId = useRef(0);
   const acceptNew = useRef(false);
   const logList = useRef<HTMLOListElement>(null);
-  const runRef = useRef<() => Promise<void>>(async () => {});
 
-  runRef.current = async () => {
-    if (inflight.current) {
-      pending.current = true;
-      return;
-    }
+  async function executeLoad() {
+    if (inflight.current) return;
     inflight.current = true;
     setMeasuring(true);
     setLoadError(null);
+    acceptNew.current = true;
+    setLog(null);
+    const snapshot = { ...requestRef.current };
     try {
-      do {
-        pending.current = false;
-        acceptNew.current = true;
-        setLog(null);
-        const snapshot = { ...requestRef.current };
-        const report = await postJson<LoadRun>("/api/load", {
-          people: snapshot.people,
-          slots: snapshot.slots,
-          question: snapshot.question,
-        });
-        if (
-          pending.current ||
-          snapshot.people !== requestRef.current.people ||
-          snapshot.slots !== requestRef.current.slots ||
-          snapshot.question !== requestRef.current.question
-        ) {
-          pending.current = true;
-          continue;
-        }
-        setRun(report);
-        shownRunId.current = report.run.id;
-        acceptNew.current = false;
-        setLog(report.run);
-        setPoints((current) => {
-          const rest = current.filter(
-            (point) => !(point.slots === report.slots && point.people === report.people && point.question === snapshot.question),
-          );
-          return [...rest, { people: report.people, slots: report.slots, p95: report.p95Ms, question: snapshot.question }];
-        });
-      } while (pending.current);
+      const report = await postJson<LoadRun>("/api/load", {
+        people: snapshot.people,
+        slots: snapshot.slots,
+        question: snapshot.question,
+      });
+      setRun(report);
+      shownRunId.current = report.run.id;
+      acceptNew.current = false;
+      setLog(report.run);
+      setPoints((current) => {
+        const rest = current.filter(
+          (point) => !(point.slots === report.slots && point.people === report.people && point.question === snapshot.question),
+        );
+        return [...rest, { people: report.people, slots: report.slots, p95: report.p95Ms, question: snapshot.question }];
+      });
     } catch (error) {
-      if (!pending.current) {
-        setLoadError(error instanceof Error ? error.message : "The measurement failed.");
-      }
+      setLoadError(error instanceof Error ? error.message : "The measurement failed.");
     } finally {
       inflight.current = false;
       setMeasuring(false);
     }
-  };
-
-  useEffect(() => {
-    acceptNew.current = true;
-    setLog(null);
-    const timer = setTimeout(() => {
-      void runRef.current();
-    }, 280);
-    return () => clearTimeout(timer);
-  }, [people, slots, measuredQuestion]);
+  }
 
   useEffect(() => {
     const node = logList.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [log?.id, log?.entries.length]);
+    if (node) node.scrollTop = 0;
+  }, [log?.id]);
 
   useEffect(() => {
     if (!measuring) return;
@@ -210,7 +193,7 @@ export function App() {
         const stale = acceptNew.current && body.run.id === shownRunId.current && body.run.entries.length > 0;
         if (!stale) setLog(body.run);
       } catch {
-        /* The chart still has the expected curve if the poll misses. */
+        /* A missed poll leaves the log unchanged. */
       }
     };
     void tick();
@@ -239,12 +222,9 @@ export function App() {
     }
   }
 
-  const expected = expectedP95(people, slots);
-  const measured = points.find(
-    (point) => point.people === people && point.slots === slots && point.question === measuredQuestion,
-  );
-  const shown = measured && !measuring ? measured.p95 : expected;
   const visible = points.filter((point) => point.slots === slots && point.question === measuredQuestion);
+  const measured = visible.find((point) => point.people === people);
+  const lastMeasured = visible.at(-1);
   const deskAnswer = answer && answer.question.trim() === measuredQuestion.trim() ? answer : null;
   const totalCost = sumCallCostUsd(log?.entries ?? []);
   const peopleWord = people === 1 ? "person" : "people";
@@ -346,12 +326,21 @@ export function App() {
       <section className="load" aria-busy={measuring} aria-label="Latency">
         <p className={conversion === "—" ? "conversion is-idle" : "conversion"}>{conversion}</p>
         <p className="figure">
-          {Math.round(shown).toLocaleString("en-US")}
-          <span> ms</span>
+          {lastMeasured ? (
+            <>
+              {Math.round(lastMeasured.p95).toLocaleString("en-US")}
+              <span> ms</span>
+            </>
+          ) : (
+            "—"
+          )}
         </p>
         <p className="caption">
-          {measuring ? "Measuring" : measured ? "Measured" : "Expected"} p95 for “{measuredQuestion}” with {people}{" "}
-          {peopleWord} and {slots} slots
+          {lastMeasured
+            ? `${lastMeasured.people === people ? "Measured" : "Last measured"} p95 for “${measuredQuestion}” with ${lastMeasured.people} ${lastMeasured.people === 1 ? "person" : "people"} and ${slots} slots`
+            : measuring
+              ? `Measuring p95 for “${measuredQuestion}” with ${people} ${peopleWord} and ${slots} slots`
+              : `No measured p95 for “${measuredQuestion}” with ${people} ${peopleWord} and ${slots} slots`}
         </p>
         <Chart people={people} slots={slots} points={visible} />
         <label className="people" htmlFor="people">
@@ -365,7 +354,11 @@ export function App() {
             max={MAX_PEOPLE}
             step={1}
             value={people}
-            aria-valuetext={`${people} ${peopleWord}, ${measured && !measuring ? "measured" : "expected"} p95 ${formatMs(shown)}`}
+            aria-valuetext={
+              measured
+                ? `${people} ${peopleWord}, measured p95 ${formatMs(measured.p95)}`
+                : `${people} ${peopleWord}`
+            }
             onChange={(event) => setPeople(Number(event.target.value))}
           />
         </label>
@@ -376,6 +369,9 @@ export function App() {
             </button>
           ))}
         </div>
+        <button type="button" className="execute" disabled={measuring} onClick={() => void executeLoad()}>
+          {measuring ? "Running" : "Execute"}
+        </button>
         <p className="note">Each person makes a live model call. The cost on a line is that call.</p>
         {measuring && live ? (
           <p className="live">
@@ -406,12 +402,25 @@ export function App() {
                 : "Each person in a calculation is logged here"}
           </p>
           <ol ref={logList} aria-label="People in this calculation">
-            {log?.entries.map((entry) => (
-              <li key={`${log.id}-${entry.user}`} className={entry.ok ? undefined : "failed"}>
-                <span>Person {entry.user}</span>
-                <span>{traceLine(entry)}</span>
-              </li>
-            ))}
+            {log
+              ? orderedPeople(log).map(({ user, entry }) => (
+                  <li
+                    key={`${log.id}-${user}`}
+                    className={entry && !entry.ok ? "failed" : undefined}
+                    aria-busy={entry ? undefined : true}
+                  >
+                    <span>Person {user}</span>
+                    {entry ? (
+                      <span>{traceLine(entry)}</span>
+                    ) : (
+                      <span className="pending">
+                        <span className="spinner" aria-hidden="true" />
+                        <span className="visually-hidden">Still running</span>
+                      </span>
+                    )}
+                  </li>
+                ))
+              : null}
           </ol>
         </div>
       </section>
