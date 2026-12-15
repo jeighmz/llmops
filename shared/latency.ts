@@ -10,6 +10,16 @@ export const MAX_SLOTS = SLOT_CHOICES[SLOT_CHOICES.length - 1];
 /** People counts a sweep measures for every slot width: idle, each full pool, and the top of the chart. */
 export const SWEEP_PEOPLE = [1, ...SLOT_CHOICES, MAX_PEOPLE] as const;
 
+/** Nearest sweep count. Ties stay on the lower count. */
+export function nearestSweepPeople(value: number): (typeof SWEEP_PEOPLE)[number] {
+  const target = Number.isFinite(value) ? value : SWEEP_PEOPLE[0];
+  let best: (typeof SWEEP_PEOPLE)[number] = SWEEP_PEOPLE[0];
+  for (const point of SWEEP_PEOPLE) {
+    if (Math.abs(point - target) < Math.abs(best - target)) best = point;
+  }
+  return best;
+}
+
 /**
  * Latency of each job in a simultaneous burst.
  * `slots` workers, deterministic service time, jobs queued in order.

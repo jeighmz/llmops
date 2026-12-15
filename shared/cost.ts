@@ -6,8 +6,8 @@ const RATES: Array<{ id: string; input: number; output: number }> = [
   { id: "gpt-6-luna", input: 0.1, output: 0.5 },
 ];
 
-/** Cheap model and stronger model the desk can switch between. */
-export const MODEL_CHOICES = ["gpt-6-luna", "gpt-6.3-astra"] as const;
+/** Cheap models the desk can switch between. Both accept reasoning effort none. */
+export const MODEL_CHOICES = ["gpt-6-luna", "gpt-6.1-terra"] as const;
 export type ModelChoice = (typeof MODEL_CHOICES)[number];
 
 export function isModelChoice(value: string): value is ModelChoice {

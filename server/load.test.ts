@@ -85,12 +85,12 @@ describe("load", { concurrency: 1 }, () => {
       new Request("http://bench.local/api/load", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ people: 1, slots: 1, question: LOAD_QUESTION, model: "gpt-9" }),
+        body: JSON.stringify({ people: 1, slots: 1, question: LOAD_QUESTION, model: "gpt-6.3-astra" }),
       }),
     );
     assert.equal(response.status, 400);
     const body = (await response.json()) as { error?: string };
-    assert.match(body.error ?? "", /gpt-6-luna/);
+    assert.match(body.error ?? "", /gpt-6-luna or gpt-6.1-terra/);
   });
 
   it("fails each person when the model is not configured", async () => {

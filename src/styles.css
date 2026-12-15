@@ -406,8 +406,16 @@ td.num {
   max-width: 36rem;
 }
 
-.people span {
-  display: block;
+.people-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px 16px;
+}
+
+.people-head .slots {
+  margin-top: 0;
 }
 
 input[type="range"] {

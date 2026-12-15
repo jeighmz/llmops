@@ -1,4 +1,4 @@
-import { isModelChoice } from "../shared/cost.ts";
+import { MODEL_CHOICES, isModelChoice } from "../shared/cost.ts";
 import { GENERATION_BUDGET_MS } from "../shared/latency.ts";
 import type { Timing } from "./ask.ts";
 import { ask } from "./ask.ts";
@@ -40,7 +40,7 @@ function json(body: unknown, status = 200, timing?: Timing): Response {
 function chosenModel(value: unknown): string | undefined {
   if (value == null || value === "") return undefined;
   if (typeof value !== "string" || !isModelChoice(value.trim())) {
-    throw httpError(400, "Choose gpt-6-luna or gpt-6.3-astra.");
+    throw httpError(400, `Choose ${MODEL_CHOICES.join(" or ")}.`);
   }
   return value.trim();
 }

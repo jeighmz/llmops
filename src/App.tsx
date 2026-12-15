@@ -1,7 +1,15 @@
 import { useEffect, useRef, useState } from "react";
 import { MODEL_CHOICES, callCostUsd, sumCallCostUsd, type ModelChoice } from "../shared/cost.ts";
 import { EXAMPLES } from "../shared/examples.ts";
-import { DEFAULT_PEOPLE, DEFAULT_SLOTS, GENERATION_BUDGET_MS, MAX_PEOPLE, SLOT_CHOICES } from "../shared/latency.ts";
+import {
+  DEFAULT_PEOPLE,
+  DEFAULT_SLOTS,
+  GENERATION_BUDGET_MS,
+  MAX_PEOPLE,
+  SLOT_CHOICES,
+  SWEEP_PEOPLE,
+  nearestSweepPeople,
+} from "../shared/latency.ts";
 import { Chart, type SeriesPoint } from "./Chart.tsx";
 import { formatCount, formatMs, formatUsd } from "./format.ts";
 
@@ -141,6 +149,7 @@ export function App() {
   const [queryError, setQueryError] = useState<string | null>(null);
 
   const [people, setPeople] = useState(DEFAULT_PEOPLE);
+  const [snap, setSnap] = useState(false);
   const [slots, setSlots] = useState<(typeof SLOT_CHOICES)[number]>(DEFAULT_SLOTS);
   const [model, setModel] = useState<ModelChoice>(MODEL_CHOICES[0]);
   const [reuse, setReuse] = useState(false);
@@ -427,10 +436,27 @@ export function App() {
           Expected p95 for 25, 100, and 200 slots with {curvePace}. The mark is {slots} people, a full pool.
           {rings.length > 0 ? " Rings are the sweep, with no model call." : ""}
         </p>
-        <label className="people" htmlFor="people">
-          <span>
-            {people} {peopleWord} asking at once
-          </span>
+        <div className="people">
+          <div className="people-head">
+            <label htmlFor="people">
+              {people} {peopleWord} asking at once
+            </label>
+            <div className="slots" role="group" aria-label="Slider stops">
+              <button type="button" aria-pressed={!snap} onClick={() => setSnap(false)}>
+                Free
+              </button>
+              <button
+                type="button"
+                aria-pressed={snap}
+                onClick={() => {
+                  setSnap(true);
+                  setPeople((current) => nearestSweepPeople(current));
+                }}
+              >
+                Snap
+              </button>
+            </div>
+          </div>
           <input
             id="people"
             type="range"
@@ -441,11 +467,29 @@ export function App() {
             aria-valuetext={
               measured
                 ? `${people} ${peopleWord}, measured p95 ${formatMs(measured.p95)}`
-                : `${people} ${peopleWord}`
+                : snap
+                  ? `${people} ${peopleWord}, snapped to a tested count`
+                  : `${people} ${peopleWord}`
             }
-            onChange={(event) => setPeople(Number(event.target.value))}
+            onKeyDown={(event) => {
+              if (!snap) return;
+              const current = nearestSweepPeople(people);
+              const index = SWEEP_PEOPLE.indexOf(current);
+              let next = index;
+              if (event.key === "ArrowRight" || event.key === "ArrowUp") next = Math.min(SWEEP_PEOPLE.length - 1, index + 1);
+              else if (event.key === "ArrowLeft" || event.key === "ArrowDown") next = Math.max(0, index - 1);
+              else if (event.key === "Home") next = 0;
+              else if (event.key === "End") next = SWEEP_PEOPLE.length - 1;
+              else return;
+              event.preventDefault();
+              setPeople(SWEEP_PEOPLE[next] ?? current);
+            }}
+            onChange={(event) => {
+              const next = Number(event.target.value);
+              setPeople(snap ? nearestSweepPeople(next) : next);
+            }}
           />
-        </label>
+        </div>
         <div className="slots" role="group" aria-label="Model slots">
           {SLOT_CHOICES.map((choice) => (
             <button key={choice} type="button" aria-pressed={slots === choice} onClick={() => setSlots(choice)}>
