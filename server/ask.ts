@@ -58,7 +58,7 @@ function remember(key: string, value: Cached): void {
 
 export async function ask(
   question: string,
-  options: { cache: boolean; paceMs: number; source: "desk" | "load" },
+  options: { cache: boolean; paceMs: number; source: "desk" | "load"; sql?: string },
 ): Promise<Answer> {
   const text = question.trim();
   if (!text) throw httpError(400, "Ask a question first.");
@@ -104,6 +104,9 @@ export async function ask(
       planner = "model";
       model = modeled.model;
       tokens = modeled.tokens;
+    } else if (options.sql) {
+      sql = guardSql(options.sql);
+      intent = "the statement on the desk";
     } else {
       const compiled = compile(text);
       if (!compiled.ok) throw httpError(422, compiled.message);

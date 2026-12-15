@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { EXAMPLES, LOAD_QUESTION } from "../shared/examples.ts";
+import { callCostUsd } from "../shared/cost.ts";
+import { EXAMPLES } from "../shared/examples.ts";
 import { DEFAULT_PEOPLE, DEFAULT_SLOTS, MAX_PEOPLE, SLOT_CHOICES, expectedP95 } from "../shared/latency.ts";
 import { Chart } from "./Chart.tsx";
-import { formatMs } from "./format.ts";
+import { formatMs, formatUsd } from "./format.ts";
 
 type Timing = { totalMs: number; queueMs: number; generateMs: number; sqlMs: number };
 
@@ -80,9 +81,10 @@ function formatCell(value: unknown): string {
   return String(value);
 }
 
-function traceLine(entry: TraceEntry): string {
+function traceLine(entry: TraceEntry, perCall: number | null): string {
   if (!entry.ok) return entry.error ?? "The query failed.";
-  return `${formatMs(entry.totalMs)} · queue ${formatMs(entry.queueMs)} · slot ${formatMs(entry.generateMs)} · sql ${formatMs(entry.sqlMs)}`;
+  const timing = `${formatMs(entry.totalMs)} · queue ${formatMs(entry.queueMs)} · slot ${formatMs(entry.generateMs)} · sql ${formatMs(entry.sqlMs)}`;
+  return perCall == null ? timing : `${timing} · ${formatUsd(perCall)}`;
 }
 
 function modelName(answer: Answer | null): string {
@@ -105,6 +107,7 @@ function timingSentence(answer: Answer): string {
 
 export function App() {
   const [question, setQuestion] = useState<string>(EXAMPLES[0]);
+  const [measuredQuestion, setMeasuredQuestion] = useState<string>(EXAMPLES[0]);
   const [asking, setAsking] = useState(false);
   const [answer, setAnswer] = useState<Answer | null>(null);
   const [queryError, setQueryError] = useState<string | null>(null);
@@ -113,13 +116,14 @@ export function App() {
   const [slots, setSlots] = useState<(typeof SLOT_CHOICES)[number]>(DEFAULT_SLOTS);
   const [measuring, setMeasuring] = useState(false);
   const [run, setRun] = useState<LoadRun | null>(null);
-  const [points, setPoints] = useState<Array<{ people: number; slots: number; p95: number }>>([]);
+  const [points, setPoints] = useState<Array<{ people: number; slots: number; p95: number; question: string }>>([]);
   const [live, setLive] = useState<PoolLive | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [log, setLog] = useState<RunLog | null>(null);
 
-  const requestRef = useRef({ people, slots });
-  requestRef.current = { people, slots };
+  const measuredSql = answer && answer.question.trim() === measuredQuestion.trim() ? answer.sql : "";
+  const requestRef = useRef({ people, slots, question: measuredQuestion, sql: measuredSql });
+  requestRef.current = { people, slots, question: measuredQuestion, sql: measuredSql };
   const inflight = useRef(false);
   const pending = useRef(false);
   const shownRunId = useRef(0);
@@ -144,12 +148,15 @@ export function App() {
         const report = await postJson<LoadRun>("/api/load", {
           people: snapshot.people,
           slots: snapshot.slots,
-          question: LOAD_QUESTION,
+          question: snapshot.question,
+          sql: snapshot.sql || undefined,
         });
         if (
           pending.current ||
           snapshot.people !== requestRef.current.people ||
-          snapshot.slots !== requestRef.current.slots
+          snapshot.slots !== requestRef.current.slots ||
+          snapshot.question !== requestRef.current.question ||
+          snapshot.sql !== requestRef.current.sql
         ) {
           pending.current = true;
           continue;
@@ -159,8 +166,10 @@ export function App() {
         acceptNew.current = false;
         setLog(report.run);
         setPoints((current) => {
-          const rest = current.filter((point) => !(point.slots === report.slots && point.people === report.people));
-          return [...rest, { people: report.people, slots: report.slots, p95: report.p95Ms }];
+          const rest = current.filter(
+            (point) => !(point.slots === report.slots && point.people === report.people && point.question === snapshot.question),
+          );
+          return [...rest, { people: report.people, slots: report.slots, p95: report.p95Ms, question: snapshot.question }];
         });
       } while (pending.current);
     } catch (error) {
@@ -180,7 +189,7 @@ export function App() {
       void runRef.current();
     }, 280);
     return () => clearTimeout(timer);
-  }, [people, slots]);
+  }, [people, slots, measuredQuestion, measuredSql]);
 
   useEffect(() => {
     const node = logList.current;
@@ -215,6 +224,7 @@ export function App() {
     const next = text.trim();
     if (!next || asking) return;
     setQuestion(text);
+    setMeasuredQuestion(next);
     setAsking(true);
     setQueryError(null);
     try {
@@ -229,15 +239,29 @@ export function App() {
   }
 
   const expected = expectedP95(people, slots);
-  const measured = points.find((point) => point.people === people && point.slots === slots);
-  const shown = measured && !measuring ? measured.p95 : expected;
-  const visible = points.filter((point) => point.slots === slots);
-  const peopleWord = people === 1 ? "person" : "people";
-  const shownRows = answer?.rows.slice(0, 12) ?? [];
-  const numeric = new Set(
-    answer?.columns.filter((key) => shownRows.every((row) => row[key] == null || typeof row[key] === "number")) ?? [],
+  const measured = points.find(
+    (point) => point.people === people && point.slots === slots && point.question === measuredQuestion,
   );
-  const conversion = queryError ? "Failure" : answer ? "Success" : "—";
+  const shown = measured && !measuring ? measured.p95 : expected;
+  const visible = points.filter((point) => point.slots === slots && point.question === measuredQuestion);
+  const deskAnswer = answer && answer.question.trim() === measuredQuestion.trim() ? answer : null;
+  const perCall =
+    deskAnswer && deskAnswer.model && deskAnswer.tokens ? callCostUsd(deskAnswer.model, deskAnswer.tokens) : null;
+  const runPeople = log?.people ?? people;
+  const totalCost = perCall == null ? null : perCall * runPeople;
+  const peopleWord = people === 1 ? "person" : "people";
+  const shownRows = deskAnswer?.rows.slice(0, 12) ?? [];
+  const numeric = new Set(
+    deskAnswer?.columns.filter((key) => shownRows.every((row) => row[key] == null || typeof row[key] === "number")) ??
+      [],
+  );
+  const conversion = asking
+    ? "—"
+    : queryError
+      ? "Failure"
+      : deskAnswer
+        ? "Success"
+        : "—";
 
   return (
     <main className="bench">
@@ -281,11 +305,12 @@ export function App() {
           </p>
         ) : null}
 
-        {answer ? (
+        {deskAnswer ? (
           <div className="result">
-            <p>{timingSentence(answer)}</p>
-            <p>Model: {modelName(answer)}</p>
-            <pre>{answer.sql}</pre>
+            <p>{timingSentence(deskAnswer)}</p>
+            <p>Model: {modelName(deskAnswer)}</p>
+            {totalCost != null ? <p>Estimated total {formatUsd(totalCost)}</p> : null}
+            <pre>{deskAnswer.sql}</pre>
             {shownRows.length === 0 ? (
               <p>The query ran and returned nothing.</p>
             ) : (
@@ -293,7 +318,7 @@ export function App() {
                 <table>
                   <thead>
                     <tr>
-                      {answer.columns.map((key) => (
+                      {deskAnswer.columns.map((key) => (
                         <th key={key} scope="col" className={numeric.has(key) ? "num" : undefined}>
                           {columnName(key)}
                         </th>
@@ -303,7 +328,7 @@ export function App() {
                   <tbody>
                     {shownRows.map((row, index) => (
                       <tr key={index}>
-                        {answer.columns.map((key) => (
+                        {deskAnswer.columns.map((key) => (
                           <td key={key} className={numeric.has(key) ? "num" : undefined}>
                             {formatCell(row[key])}
                           </td>
@@ -325,8 +350,8 @@ export function App() {
           <span> ms</span>
         </p>
         <p className="caption">
-          {measuring ? "Measuring" : measured ? "Measured" : "Expected"} p95 with {people} {peopleWord} and {slots}{" "}
-          slots
+          {measuring ? "Measuring" : measured ? "Measured" : "Expected"} p95 for “{measuredQuestion}” with {people}{" "}
+          {peopleWord} and {slots} slots
         </p>
         <Chart people={people} slots={slots} points={visible} />
         <label className="people" htmlFor="people">
@@ -383,7 +408,7 @@ export function App() {
             {log?.entries.map((entry) => (
               <li key={`${log.id}-${entry.user}`} className={entry.ok ? undefined : "failed"}>
                 <span>Person {entry.user}</span>
-                <span>{traceLine(entry)}</span>
+                <span>{traceLine(entry, perCall)}</span>
               </li>
             ))}
           </ol>

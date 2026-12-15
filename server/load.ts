@@ -35,15 +35,16 @@ export async function runBurst(input: {
   slots: number;
   question: string;
   paceMs: number;
+  sql?: string;
 }): Promise<LoadReport> {
   const people = clampCount(input.people, 1, MAX_PEOPLE);
   const slots = clampCount(input.slots, 1, MAX_SLOTS);
   const paceMs = clampCount(input.paceMs, 0, 500);
   const question = input.question.trim();
-  const plan = compile(question);
-  if (!plan.ok) throw httpError(422, plan.message);
+  if (!question) throw httpError(400, "Ask a question first.");
+  const statement = statementFor(question, input.sql);
   try {
-    execute(guardSql(plan.sql));
+    execute(statement);
   } catch (error) {
     const message = error instanceof Error ? error.message : "The query could not run.";
     throw httpError(422, message);
@@ -56,7 +57,7 @@ export async function runBurst(input: {
   const wallStart = performance.now();
   try {
     const results = await Promise.all(
-      Array.from({ length: people }, (_, index) => runPerson(index + 1, question, paceMs, wallStart)),
+      Array.from({ length: people }, (_, index) => runPerson(index + 1, question, paceMs, wallStart, statement)),
     );
     const wallMs = Math.round((performance.now() - wallStart) * 100) / 100;
     const ok = results.filter((entry) => entry.ok);
@@ -83,9 +84,23 @@ export async function runBurst(input: {
   }
 }
 
-async function runPerson(user: number, question: string, paceMs: number, origin: number): Promise<TraceEntry> {
+function statementFor(question: string, provided?: string): string {
+  if (provided?.trim()) {
+    try {
+      return guardSql(provided);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The query could not run.";
+      throw httpError(422, message);
+    }
+  }
+  const plan = compile(question);
+  if (!plan.ok) throw httpError(422, plan.message);
+  return guardSql(plan.sql.replace(/\n{2,}/g, "\n"));
+}
+
+async function runPerson(user: number, question: string, paceMs: number, origin: number, sql: string): Promise<TraceEntry> {
   try {
-    const answer = await ask(question, { cache: false, paceMs, source: "load" });
+    const answer = await ask(question, { cache: false, paceMs, source: "load", sql });
     const entry: TraceEntry = {
       user,
       ok: true,
@@ -137,6 +152,6 @@ function round(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-export function runLoad(people: number, slots: number, question: string): Promise<LoadReport> {
-  return runBurst({ people, slots, question, paceMs: GENERATION_BUDGET_MS });
+export function runLoad(people: number, slots: number, question: string, sql?: string): Promise<LoadReport> {
+  return runBurst({ people, slots, question, paceMs: GENERATION_BUDGET_MS, sql });
 }

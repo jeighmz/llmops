@@ -2,7 +2,7 @@
 
 A text-to-SQL desk for a small harbor dataset.
 
-The left side answers a question with the model name and the SQL it wrote. The right side shows whether that conversion succeeded, the latency chart, and the latency numbers.
+The left side answers a question with the model name, the SQL it wrote, and the estimated cost of the whole run. The right side measures that same question.
 
 ## Run it
 
@@ -29,7 +29,7 @@ Ask calls the selected model and shows the SQL it writes, next to that model's n
 
 ## Latency
 
-The right side shows Success or Failure for the question you just asked, the p95 chart, and p50, queue p50, and SQL p50. Drag people or switch slots to remeasure.
+The right side measures the question you asked: Success or Failure, the p95 chart, p50, queue p50, SQL p50, and each person's estimated call cost. Drag people or switch slots to remeasure. The total for that run is on the left.
 
 ## Tests
 

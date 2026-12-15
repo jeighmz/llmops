@@ -6,5 +6,5 @@ export const EXAMPLES = [
   "Which five vessels waited the longest?",
 ] as const;
 
-/** Fixed question for the load run so the slider measures the queue, not the planner. */
+/** One of the ready-made questions, used by the load tests. */
 export const LOAD_QUESTION = EXAMPLES[0];
