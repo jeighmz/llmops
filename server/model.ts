@@ -33,7 +33,7 @@ export async function writeSql(
       model,
       reasoning: { effort: "none" },
       instructions:
-        "Write one SQLite SELECT for the schema. Reply with SQL only. No markdown, no comments, no writes.",
+        "Write one SQLite SELECT for the schema. Reply with SQL only. No markdown, no comments, no writes. Select the noun the question names and the value it asks for.",
       input: `${SCHEMA_DOC}\n\nQuestion: ${question}`,
     },
     { signal: AbortSignal.timeout(15_000) },
