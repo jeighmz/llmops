@@ -1,0 +1,9 @@
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "24"
+
+# Single page at /. No catch-all rewrite: a /* → index.html rule would
+# swallow /api before the Netlify Server sees it.
