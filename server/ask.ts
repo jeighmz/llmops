@@ -1,8 +1,8 @@
 import { performance } from "node:perf_hooks";
 import { execute } from "./db.ts";
-import { httpError } from "./http.ts";
+import { httpError, statusOf } from "./http.ts";
 import { counters, record } from "./metrics.ts";
-import { writeSql } from "./model.ts";
+import { resolveModel, writeSql } from "./model.ts";
 import { compile } from "./planner.ts";
 import { pool } from "./pool.ts";
 import { guardSql } from "./sqlGuard.ts";
@@ -30,11 +30,35 @@ export type Answer = {
 
 type Cached = Omit<Answer, "question" | "cache" | "timing" | "planner"> & { planner: "compiler" | "model" };
 
+type AskOptions = {
+  cache: boolean;
+  paceMs: number;
+  source: "desk" | "load";
+  sql?: string;
+  callModel?: boolean;
+  model?: string;
+};
+
 const cache = new Map<string, Cached>();
+const flights = new Map<string, Promise<Answer>>();
 const CACHE_MAX = 100;
 
-function cacheKey(question: string): string {
+function normalize(question: string): string {
   return question.toLowerCase().replace(/\s+/g, " ").trim();
+}
+
+/** Compiler answers share a key. Model answers are keyed by the requested model id. */
+function cacheKey(question: string, model?: string): string {
+  return `${model ?? "compiler"}:${normalize(question)}`;
+}
+
+function kindOf(options: AskOptions): string | undefined {
+  if (options.callModel || options.source === "desk") return options.model ?? "default";
+  return undefined;
+}
+
+export function forget(question: string, model?: string): void {
+  cache.delete(cacheKey(question.trim(), model));
 }
 
 function elapsed(start: number, end: number): number {
@@ -56,11 +80,44 @@ function remember(key: string, value: Cached): void {
   }
 }
 
+function asStored(answer: Answer): Cached {
+  return {
+    sql: answer.sql,
+    intent: answer.intent,
+    planner: answer.planner === "cache" ? "model" : answer.planner,
+    columns: answer.columns,
+    rows: answer.rows,
+    rowCount: answer.rowCount,
+    model: answer.model,
+    tokens: answer.tokens,
+  };
+}
+
+function fromCache(hit: Cached, question: string, source: AskOptions["source"]): Answer {
+  counters.cacheHits += 1;
+  const timing = { totalMs: 0.1, queueMs: 0, generateMs: 0, sqlMs: 0 };
+  record({ ...timing, ok: true, cache: true, source });
+  return {
+    question,
+    sql: hit.sql,
+    intent: hit.intent,
+    planner: "cache",
+    columns: hit.columns,
+    rows: hit.rows,
+    rowCount: hit.rowCount,
+    cache: true,
+    timing,
+  };
+}
+
 /** One guarded SELECT from the model. No compiler fallback. */
-async function modelSql(question: string): Promise<{ sql: string; model: string; tokens: { input: number; output: number } }> {
+async function modelSql(
+  question: string,
+  model: string | null,
+): Promise<{ sql: string; model: string; tokens: { input: number; output: number } }> {
   let modeled: Awaited<ReturnType<typeof writeSql>> = null;
   try {
-    modeled = await writeSql(question);
+    modeled = await writeSql(question, model);
   } catch {
     throw httpError(422, "The model did not answer.");
   }
@@ -74,27 +131,7 @@ async function modelSql(question: string): Promise<{ sql: string; model: string;
   }
 }
 
-export async function ask(
-  question: string,
-  options: { cache: boolean; paceMs: number; source: "desk" | "load"; sql?: string; callModel?: boolean },
-): Promise<Answer> {
-  const text = question.trim();
-  if (!text) throw httpError(400, "Ask a question first.");
-  if (text.length > 400) throw httpError(400, "Keep the question under 400 characters.");
-
-  const key = cacheKey(text);
-  if (options.cache) {
-    const hit = cache.get(key);
-    if (hit) {
-      const totalMs = 0.1;
-      counters.cacheHits += 1;
-      const timing = { totalMs, queueMs: 0, generateMs: 0, sqlMs: 0 };
-      record({ ...timing, ok: true, cache: true, source: options.source });
-      return { ...hit, question: text, planner: "cache", cache: true, timing };
-    }
-    counters.cacheMisses += 1;
-  }
-
+async function produce(text: string, options: AskOptions, key: string): Promise<Answer> {
   const started = performance.now();
   await pool.acquire();
   const acquired = performance.now();
@@ -108,7 +145,7 @@ export async function ask(
     let planner: "compiler" | "model" = "compiler";
 
     if (options.source === "desk" || options.callModel) {
-      const written = await modelSql(text);
+      const written = await modelSql(text, resolveModel(options.model));
       generateDone = performance.now();
       sql = written.sql;
       intent = "written by the model";
@@ -168,5 +205,38 @@ export async function ask(
     throw error;
   } finally {
     pool.release();
+  }
+}
+
+export async function ask(question: string, options: AskOptions): Promise<Answer> {
+  const text = question.trim();
+  if (!text) throw httpError(400, "Ask a question first.");
+  if (text.length > 400) throw httpError(400, "Keep the question under 400 characters.");
+
+  const key = cacheKey(text, kindOf(options));
+  if (!options.cache) return produce(text, options, key);
+
+  const hit = cache.get(key);
+  if (hit) return fromCache(hit, text, options.source);
+
+  const existing = flights.get(key);
+  if (existing) {
+    try {
+      const shared = await existing;
+      return fromCache(asStored(shared), text, options.source);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The query failed.";
+      throw httpError(statusOf(error), message);
+    }
+  }
+
+  // Set the flight before the first await so the rest of this burst joins it.
+  counters.cacheMisses += 1;
+  const flight = produce(text, options, key);
+  flights.set(key, flight);
+  try {
+    return await flight;
+  } finally {
+    if (flights.get(key) === flight) flights.delete(key);
   }
 }

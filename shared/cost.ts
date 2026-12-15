@@ -6,6 +6,14 @@ const RATES: Array<{ id: string; input: number; output: number }> = [
   { id: "gpt-6-luna", input: 0.1, output: 0.5 },
 ];
 
+/** Cheap model and stronger model the desk can switch between. */
+export const MODEL_CHOICES = ["gpt-6-luna", "gpt-6.3-astra"] as const;
+export type ModelChoice = (typeof MODEL_CHOICES)[number];
+
+export function isModelChoice(value: string): value is ModelChoice {
+  return (MODEL_CHOICES as readonly string[]).includes(value);
+}
+
 /** Estimated USD for one call at Standard speed. Null when the model has no listed rate. */
 export function callCostUsd(model: string, tokens: { input: number; output: number }): number | null {
   const rate = RATES.find((item) => model === item.id || model.startsWith(`${item.id}-`));

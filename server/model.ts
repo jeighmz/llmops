@@ -14,8 +14,18 @@ function sqlFromText(text: string): string {
   return (fenced?.[1] ?? text).trim();
 }
 
-export async function writeSql(question: string): Promise<{ sql: string; model: string; tokens: { input: number; output: number } } | null> {
-  const model = activeModel();
+/** Model id for this call. A requested id wins over `OPENAI_MODEL`. Null when no API key is set. */
+export function resolveModel(requested?: string): string | null {
+  if (!process.env.OPENAI_API_KEY) return null;
+  const chosen = requested?.trim();
+  if (chosen) return chosen;
+  return activeModel();
+}
+
+export async function writeSql(
+  question: string,
+  model: string | null = activeModel(),
+): Promise<{ sql: string; model: string; tokens: { input: number; output: number } } | null> {
   if (!model) return null;
   const client = new OpenAI();
   const response = await client.responses.create(

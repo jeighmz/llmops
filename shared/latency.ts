@@ -7,6 +7,9 @@ export const SLOT_CHOICES = [25, 100, 200] as const;
 export const DEFAULT_SLOTS = 100;
 export const MAX_SLOTS = SLOT_CHOICES[SLOT_CHOICES.length - 1];
 
+/** People counts a sweep measures for every slot width: idle, each full pool, and the top of the chart. */
+export const SWEEP_PEOPLE = [1, ...SLOT_CHOICES, MAX_PEOPLE] as const;
+
 /**
  * Latency of each job in a simultaneous burst.
  * `slots` workers, deterministic service time, jobs queued in order.

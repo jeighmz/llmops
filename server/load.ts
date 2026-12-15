@@ -1,6 +1,6 @@
 import { performance } from "node:perf_hooks";
-import { MAX_PEOPLE, MAX_SLOTS, summarize } from "../shared/latency.ts";
-import { ask, type Answer, type Timing } from "./ask.ts";
+import { GENERATION_BUDGET_MS, MAX_PEOPLE, MAX_SLOTS, SLOT_CHOICES, SWEEP_PEOPLE, summarize } from "../shared/latency.ts";
+import { ask, forget, type Answer, type Timing } from "./ask.ts";
 import { execute } from "./db.ts";
 import { httpError } from "./http.ts";
 import { compile } from "./planner.ts";
@@ -21,7 +21,17 @@ export type LoadReport = {
   sqlP50Ms: number;
   throughputPerSec: number;
   errors: number;
+  modelCalls: number;
+  serviceMs: number;
   run: RunLog;
+};
+
+export type SweepPoint = { people: number; slots: number; p95: number };
+
+export type SweepReport = {
+  paceMs: number;
+  question: string;
+  points: SweepPoint[];
 };
 
 let running = false;
@@ -38,6 +48,7 @@ export async function runBurst(input: {
   question: string;
   paceMs: number;
   sql?: string;
+  cache?: boolean;
 }): Promise<LoadReport> {
   const people = clampCount(input.people, 1, MAX_PEOPLE);
   const slots = clampCount(input.slots, 1, MAX_SLOTS);
@@ -51,17 +62,45 @@ export async function runBurst(input: {
     const message = error instanceof Error ? error.message : "The query could not run.";
     throw httpError(422, message);
   }
-  return measure(people, slots, paceMs, () => ask(question, { cache: false, paceMs, source: "load", sql: statement }));
+  if (input.cache) forget(question);
+  return measure(people, slots, paceMs, () =>
+    ask(question, { cache: input.cache === true, paceMs, source: "load", sql: statement }),
+  );
 }
 
-/** Each person calls the model while holding a slot. */
-export function runLoad(people: number, slots: number, question: string): Promise<LoadReport> {
+/** Each person calls the model while holding a slot. With cache, one person calls and the rest reuse it. */
+export function runLoad(
+  people: number,
+  slots: number,
+  question: string,
+  options: { cache?: boolean; model?: string } = {},
+): Promise<LoadReport> {
   const count = clampCount(people, 1, MAX_PEOPLE);
   const width = clampCount(slots, 1, MAX_SLOTS);
   const text = question.trim();
   if (!text) throw httpError(400, "Ask a question first.");
   if (text.length > 400) throw httpError(400, "Keep the question under 400 characters.");
-  return measure(count, width, 0, () => ask(text, { cache: false, paceMs: 0, source: "load", callModel: true }));
+  if (options.cache) forget(text, options.model ?? "default");
+  return measure(count, width, 0, () =>
+    ask(text, { cache: options.cache === true, paceMs: 0, source: "load", callModel: true, model: options.model }),
+  );
+}
+
+/** Paced compiler bursts for every slot width. No model calls. */
+export async function runSweep(question: string, paceMs = GENERATION_BUDGET_MS): Promise<SweepReport> {
+  const text = question.trim();
+  if (!text) throw httpError(400, "Ask a question first.");
+  if (text.length > 400) throw httpError(400, "Keep the question under 400 characters.");
+  const pace = clampCount(paceMs, 0, 500);
+  const points: SweepPoint[] = [];
+  for (const slots of SLOT_CHOICES) {
+    for (const people of SWEEP_PEOPLE) {
+      const report = await runBurst({ people, slots, question: text, paceMs: pace });
+      points.push({ people: report.people, slots: report.slots, p95: report.p95Ms });
+    }
+  }
+  beginRun({ people: 0, slots: 0, budgetMs: 0 });
+  return { paceMs: pace, question: text, points };
 }
 
 async function measure(people: number, slots: number, budgetMs: number, call: () => Promise<Answer>): Promise<LoadReport> {
@@ -107,6 +146,7 @@ async function tracePerson(user: number, origin: number, call: () => Promise<Ans
       totalMs: answer.timing.totalMs,
       rows: answer.rowCount,
       finishedMs: round(performance.now() - origin),
+      ...(answer.cache ? { cache: true } : {}),
       ...(answer.model && answer.tokens ? { model: answer.model, tokens: answer.tokens } : {}),
     };
     appendTrace(entry);
@@ -139,6 +179,8 @@ function reportOf(people: number, slots: number, budgetMs: number, wallStart: nu
   const generates = summarize(ok.map((entry) => entry.generateMs));
   const sql = summarize(ok.map((entry) => entry.sqlMs));
   const errors = results.filter((entry) => !entry.ok).length;
+  const modeled = results.filter((entry) => entry.ok && entry.tokens && entry.generateMs >= 1);
+  const service = summarize(modeled.map((entry) => entry.generateMs));
   return {
     people,
     slots,
@@ -152,6 +194,8 @@ function reportOf(people: number, slots: number, budgetMs: number, wallStart: nu
     sqlP50Ms: round(sql.p50),
     throughputPerSec: round(people / Math.max(wallMs / 1000, 0.001)),
     errors,
+    modelCalls: results.filter((entry) => entry.tokens).length,
+    serviceMs: modeled.length ? round(service.p50) : 0,
     run: currentRun(),
   };
 }

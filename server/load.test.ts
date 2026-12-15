@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { LOAD_QUESTION } from "../shared/examples.ts";
+import { MAX_PEOPLE, SLOT_CHOICES, SWEEP_PEOPLE } from "../shared/latency.ts";
 import { ask } from "./ask.ts";
 import { handle } from "./handle.ts";
-import { runBurst, runLoad } from "./load.ts";
+import { runBurst, runLoad, runSweep } from "./load.ts";
 import { compile } from "./planner.ts";
 
 describe("load", { concurrency: 1 }, () => {
@@ -57,6 +58,39 @@ describe("load", { concurrency: 1 }, () => {
     assert.equal(response.status, 422);
     assert.match(body.error ?? "", /model/i);
     await assert.rejects(() => ask(question, { cache: false, paceMs: 0, source: "desk" }), /model/i);
+  });
+
+  it("serves a burst from one generation when the cache is on", async () => {
+    const report = await runBurst({ people: 24, slots: 2, question: LOAD_QUESTION, paceMs: 40, cache: true });
+    assert.equal(report.errors, 0);
+    assert.ok(report.p95Ms < 5, `p95 ${report.p95Ms}`);
+    assert.equal(report.run.entries.filter((entry) => entry.cache).length, 23);
+    assert.equal(report.run.entries.filter((entry) => entry.generateMs >= 10).length, 1);
+  });
+
+  it("sweeps every slot width without calling the model", async () => {
+    const report = await runSweep(LOAD_QUESTION, 5);
+    assert.equal(report.paceMs, 5);
+    assert.equal(report.points.length, SLOT_CHOICES.length * SWEEP_PEOPLE.length);
+    const at = (people: number, slots: number) =>
+      report.points.find((point) => point.people === people && point.slots === slots);
+    const narrow = at(MAX_PEOPLE, SLOT_CHOICES[0]);
+    const wide = at(MAX_PEOPLE, SLOT_CHOICES[2]);
+    assert.ok(narrow && wide);
+    assert.ok(narrow.p95 > wide.p95 + 40, `${narrow.p95} vs ${wide.p95}`);
+  });
+
+  it("rejects a model the desk does not offer", async () => {
+    const response = await handle(
+      new Request("http://bench.local/api/load", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ people: 1, slots: 1, question: LOAD_QUESTION, model: "gpt-9" }),
+      }),
+    );
+    assert.equal(response.status, 400);
+    const body = (await response.json()) as { error?: string };
+    assert.match(body.error ?? "", /gpt-6-luna/);
   });
 
   it("fails each person when the model is not configured", async () => {

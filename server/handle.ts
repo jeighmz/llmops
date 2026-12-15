@@ -1,10 +1,12 @@
+import { isModelChoice } from "../shared/cost.ts";
+import { GENERATION_BUDGET_MS } from "../shared/latency.ts";
 import type { Timing } from "./ask.ts";
 import { ask } from "./ask.ts";
-import { activeModel } from "./model.ts";
-import { GENERATION_BUDGET_MS } from "../shared/latency.ts";
+import { gradeExample } from "./grade.ts";
 import { httpError, statusOf } from "./http.ts";
-import { runLoad } from "./load.ts";
+import { runLoad, runSweep } from "./load.ts";
 import { snapshot } from "./metrics.ts";
+import { activeModel } from "./model.ts";
 
 const hits = new Map<string, number[]>();
 
@@ -33,6 +35,14 @@ function json(body: unknown, status = 200, timing?: Timing): Response {
     );
   }
   return new Response(JSON.stringify(body), { status, headers });
+}
+
+function chosenModel(value: unknown): string | undefined {
+  if (value == null || value === "") return undefined;
+  if (typeof value !== "string" || !isModelChoice(value.trim())) {
+    throw httpError(400, "Choose gpt-6-luna or gpt-6.3-astra.");
+  }
+  return value.trim();
 }
 
 async function readJson(req: Request): Promise<Record<string, unknown>> {
@@ -70,20 +80,34 @@ export async function handle(req: Request, ip = "local"): Promise<Response> {
     if (req.method === "POST" && url.pathname === "/api/query") {
       if (!allow("query", ip, 120, 60_000)) throw httpError(429, "Too many questions. Wait a moment.");
       const body = await readJson(req);
-      const result = await ask(String(body.question ?? ""), { cache: false, paceMs: 0, source: "desk" });
-      return json(result, 200, result.timing);
+      const model = chosenModel(body.model);
+      const result = await ask(String(body.question ?? ""), { cache: false, paceMs: 0, source: "desk", model });
+      const grade = gradeExample(result.question, result.rows);
+      return json(grade ? { ...result, grade } : result, 200, result.timing);
     }
 
     if (req.method === "POST" && url.pathname === "/api/load") {
       if (!allow("load", ip, 120, 60_000)) throw httpError(429, "Too many measurements. Wait a moment.");
       const body = await readJson(req);
-      const report = await runLoad(Number(body.people), Number(body.slots), String(body.question ?? ""));
+      const model = chosenModel(body.model);
+      const report = await runLoad(Number(body.people), Number(body.slots), String(body.question ?? ""), {
+        cache: body.cache === true,
+        model,
+      });
       return json(report, 200, {
         totalMs: report.wallMs,
         queueMs: report.queueP50Ms,
         generateMs: report.generateP50Ms,
         sqlMs: report.sqlP50Ms,
       });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/sweep") {
+      if (!allow("load", ip, 120, 60_000)) throw httpError(429, "Too many measurements. Wait a moment.");
+      const body = await readJson(req);
+      const pace = body.paceMs == null ? GENERATION_BUDGET_MS : Number(body.paceMs);
+      const report = await runSweep(String(body.question ?? ""), pace);
+      return json(report);
     }
 
     return json({ error: "Not found." }, 404);

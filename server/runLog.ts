@@ -10,6 +10,7 @@ export type TraceEntry = {
   error?: string;
   model?: string;
   tokens?: { input: number; output: number };
+  cache?: boolean;
 };
 
 export type RunLog = {

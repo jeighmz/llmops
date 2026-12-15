@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { sumCallCostUsd } from "../shared/cost.ts";
+import { MODEL_CHOICES, callCostUsd, sumCallCostUsd, type ModelChoice } from "../shared/cost.ts";
 import { EXAMPLES } from "../shared/examples.ts";
-import { DEFAULT_PEOPLE, DEFAULT_SLOTS, MAX_PEOPLE, SLOT_CHOICES } from "../shared/latency.ts";
-import { Chart } from "./Chart.tsx";
-import { formatMs, formatUsd } from "./format.ts";
+import { DEFAULT_PEOPLE, DEFAULT_SLOTS, GENERATION_BUDGET_MS, MAX_PEOPLE, SLOT_CHOICES } from "../shared/latency.ts";
+import { Chart, type SeriesPoint } from "./Chart.tsx";
+import { formatCount, formatMs, formatUsd } from "./format.ts";
 
 type Timing = { totalMs: number; queueMs: number; generateMs: number; sqlMs: number };
 
@@ -17,6 +17,7 @@ type Answer = {
   rowCount: number;
   tokens?: { input: number; output: number };
   timing: Timing;
+  grade?: { pass: boolean };
 };
 
 type LoadRun = {
@@ -25,9 +26,15 @@ type LoadRun = {
   p50Ms: number;
   p95Ms: number;
   queueP50Ms: number;
+  generateP50Ms: number;
   sqlP50Ms: number;
+  throughputPerSec: number;
+  modelCalls: number;
+  serviceMs: number;
   run: RunLog;
 };
+
+type SweepReport = { paceMs: number; question: string; points: SeriesPoint[] };
 
 type PoolLive = { size: number; inUse: number; waiting: number };
 
@@ -42,6 +49,7 @@ type TraceEntry = {
   error?: string;
   model?: string;
   tokens?: { input: number; output: number };
+  cache?: boolean;
 };
 
 type RunLog = {
@@ -84,11 +92,16 @@ function formatCell(value: unknown): string {
 }
 
 function traceLine(entry: TraceEntry): string {
+  if (entry.cache) return `Cache · ${formatMs(entry.totalMs)}`;
   const cost = sumCallCostUsd([entry]);
   const price = cost == null ? "" : ` · ${formatUsd(cost)}`;
   if (!entry.ok) return `${entry.error ?? "The query failed."}${price}`;
   const timing = `${formatMs(entry.totalMs)} · queue ${formatMs(entry.queueMs)} · model ${formatMs(entry.generateMs)} · sql ${formatMs(entry.sqlMs)}`;
   return `${timing}${price}`;
+}
+
+function isExample(question: string): boolean {
+  return (EXAMPLES as readonly string[]).includes(question.trim());
 }
 
 /** One row per person, in user order. Missing traces stay pending until the poll fills them in. */
@@ -129,15 +142,22 @@ export function App() {
 
   const [people, setPeople] = useState(DEFAULT_PEOPLE);
   const [slots, setSlots] = useState<(typeof SLOT_CHOICES)[number]>(DEFAULT_SLOTS);
+  const [model, setModel] = useState<ModelChoice>(MODEL_CHOICES[0]);
+  const [reuse, setReuse] = useState(false);
   const [measuring, setMeasuring] = useState(false);
+  const [sweeping, setSweeping] = useState(false);
   const [run, setRun] = useState<LoadRun | null>(null);
   const [points, setPoints] = useState<Array<{ people: number; slots: number; p95: number; question: string }>>([]);
+  const [sweepPoints, setSweepPoints] = useState<Array<SeriesPoint & { question: string }>>([]);
+  const [sweepPace, setSweepPace] = useState<number | null>(null);
+  const [serviceMs, setServiceMs] = useState(GENERATION_BUDGET_MS);
+  const [grades, setGrades] = useState<Record<string, boolean>>({});
   const [live, setLive] = useState<PoolLive | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [log, setLog] = useState<RunLog | null>(null);
 
-  const requestRef = useRef({ people, slots, question: measuredQuestion });
-  requestRef.current = { people, slots, question: measuredQuestion };
+  const requestRef = useRef({ people, slots, question: measuredQuestion, model, reuse });
+  requestRef.current = { people, slots, question: measuredQuestion, model, reuse };
   const inflight = useRef(false);
   const shownRunId = useRef(0);
   const acceptNew = useRef(false);
@@ -156,8 +176,11 @@ export function App() {
         people: snapshot.people,
         slots: snapshot.slots,
         question: snapshot.question,
+        model: snapshot.model,
+        cache: snapshot.reuse,
       });
       setRun(report);
+      if (report.serviceMs >= 1) setServiceMs(report.serviceMs);
       shownRunId.current = report.run.id;
       acceptNew.current = false;
       setLog(report.run);
@@ -175,6 +198,24 @@ export function App() {
     }
   }
 
+  async function executeSweep() {
+    if (inflight.current) return;
+    inflight.current = true;
+    setSweeping(true);
+    setLoadError(null);
+    const snapshot = { ...requestRef.current };
+    try {
+      const report = await postJson<SweepReport>("/api/sweep", { question: snapshot.question });
+      setSweepPace(report.paceMs);
+      setSweepPoints(report.points.map((point) => ({ ...point, question: snapshot.question })));
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "The sweep failed.");
+    } finally {
+      inflight.current = false;
+      setSweeping(false);
+    }
+  }
+
   useEffect(() => {
     const node = logList.current;
     if (node) node.scrollTop = 0;
@@ -189,7 +230,7 @@ export function App() {
         const body = (await response.json()) as { pool?: PoolLive; run?: RunLog };
         if (cancel) return;
         if (body.pool) setLive(body.pool);
-        if (!body.run) return;
+        if (!body.run || body.run.people < 1) return;
         const stale = acceptNew.current && body.run.id === shownRunId.current && body.run.entries.length > 0;
         if (!stale) setLog(body.run);
       } catch {
@@ -204,25 +245,35 @@ export function App() {
     };
   }, [measuring]);
 
+  function rememberGrade(text: string, pass: boolean) {
+    const trimmed = text.trim();
+    if (!isExample(trimmed)) return;
+    setGrades((current) => ({ ...current, [trimmed]: pass }));
+  }
+
   async function runQuery(text: string) {
     const next = text.trim();
-    if (!next || asking) return;
+    if (!next || asking || inflight.current) return;
+    const chosen = model;
     setQuestion(text);
     setMeasuredQuestion(next);
     setAsking(true);
     setQueryError(null);
     try {
-      const result = await postJson<Answer>("/api/query", { question: next });
+      const result = await postJson<Answer>("/api/query", { question: next, model: chosen });
       setAnswer(result);
+      if (result.grade) rememberGrade(result.question, result.grade.pass);
     } catch (error) {
       setAnswer(null);
+      rememberGrade(next, false);
       setQueryError(error instanceof Error ? error.message : "The desk didn't answer.");
     } finally {
       setAsking(false);
     }
   }
 
-  const visible = points.filter((point) => point.slots === slots && point.question === measuredQuestion);
+  const livePoints = points.filter((point) => point.question === measuredQuestion);
+  const visible = livePoints.filter((point) => point.slots === slots);
   const measured = visible.find((point) => point.people === people);
   const lastMeasured = visible.at(-1);
   const deskAnswer = answer && answer.question.trim() === measuredQuestion.trim() ? answer : null;
@@ -240,6 +291,17 @@ export function App() {
       : deskAnswer
         ? "Success"
         : "—";
+  const scored = EXAMPLES.filter((item) => grades[item] != null).length;
+  const passed = EXAMPLES.filter((item) => grades[item] === true).length;
+  const rings =
+    sweepPace != null && Math.abs(serviceMs - sweepPace) < 1
+      ? sweepPoints.filter((point) => point.question === measuredQuestion)
+      : [];
+  const busy = measuring || sweeping;
+  const answerCost =
+    deskAnswer?.model && deskAnswer.tokens ? callCostUsd(deskAnswer.model, deskAnswer.tokens) : null;
+  const curvePace =
+    serviceMs === GENERATION_BUDGET_MS ? `a ${formatMs(GENERATION_BUDGET_MS)} model` : `a ${formatMs(serviceMs)} model`;
 
   return (
     <main className="bench">
@@ -272,7 +334,14 @@ export function App() {
               </li>
             ))}
           </ul>
-          <button type="submit" disabled={asking || question.trim().length === 0}>
+          <div className="models" role="group" aria-label="Model">
+            {MODEL_CHOICES.map((id) => (
+              <button key={id} type="button" aria-pressed={model === id} onClick={() => setModel(id)}>
+                {id}
+              </button>
+            ))}
+          </div>
+          <button type="submit" disabled={asking || busy || question.trim().length === 0}>
             {asking ? "Asking" : "Ask"}
           </button>
         </form>
@@ -289,6 +358,10 @@ export function App() {
           <div className="result">
             <p>{timingSentence(deskAnswer)}</p>
             <p>Model: {modelName(deskAnswer)}</p>
+            {answerCost != null ? <p>Estimated {formatUsd(answerCost)} for this call.</p> : null}
+            {deskAnswer.grade ? (
+              <p>{deskAnswer.grade.pass ? "Matches the compiler." : "The rows differ from the compiler."}</p>
+            ) : null}
             {totalCost != null ? <p>Estimated total {formatUsd(totalCost)}</p> : null}
             <pre>{deskAnswer.sql}</pre>
             {shownRows.length === 0 ? (
@@ -323,8 +396,15 @@ export function App() {
         ) : null}
       </section>
 
-      <section className="load" aria-busy={measuring} aria-label="Latency">
-        <p className={conversion === "—" ? "conversion is-idle" : "conversion"}>{conversion}</p>
+      <section className="load" aria-busy={busy} aria-label="Latency">
+        <p className="outcome">
+          <span className={conversion === "—" ? "conversion is-idle" : "conversion"}>{conversion}</span>
+          {scored > 0 ? (
+            <span className="pass-rate">
+              {passed} of {EXAMPLES.length} passed
+            </span>
+          ) : null}
+        </p>
         <p className="figure">
           {lastMeasured ? (
             <>
@@ -342,7 +422,11 @@ export function App() {
               ? `Measuring p95 for “${measuredQuestion}” with ${people} ${peopleWord} and ${slots} slots`
               : `No measured p95 for “${measuredQuestion}” with ${people} ${peopleWord} and ${slots} slots`}
         </p>
-        <Chart people={people} slots={slots} points={visible} />
+        <Chart people={people} slots={slots} serviceMs={serviceMs} sweep={rings} live={livePoints} />
+        <p className="caption">
+          Expected p95 for 25, 100, and 200 slots with {curvePace}. The mark is {slots} people, a full pool.
+          {rings.length > 0 ? " Rings are the sweep, with no model call." : ""}
+        </p>
         <label className="people" htmlFor="people">
           <span>
             {people} {peopleWord} asking at once
@@ -369,10 +453,24 @@ export function App() {
             </button>
           ))}
         </div>
-        <button type="button" className="execute" disabled={measuring} onClick={() => void executeLoad()}>
-          {measuring ? "Running" : "Execute"}
-        </button>
-        <p className="note">Each person makes a live model call. The cost on a line is that call.</p>
+        <div className="toggles">
+          <button type="button" className="cache" aria-pressed={reuse} onClick={() => setReuse((on) => !on)}>
+            Cache
+          </button>
+        </div>
+        <div className="actions">
+          <button type="button" className="execute" disabled={busy} onClick={() => void executeLoad()}>
+            {measuring ? "Running" : "Execute"}
+          </button>
+          <button type="button" className="sweep" disabled={busy} onClick={() => void executeSweep()}>
+            {sweeping ? "Sweeping" : "Sweep"}
+          </button>
+        </div>
+        <p className="note">
+          {reuse
+            ? "Cache is on. The first person calls the model. The rest reuse that answer, so the cost is one call. With enough people sharing it, p95 falls to the cache."
+            : "Sweep draws the curves without a model call. Execute makes a live call for each person. The cost on a line is that call."}
+        </p>
         {measuring && live ? (
           <p className="live">
             {live.inUse} of {live.size} slots busy, {live.waiting} waiting
@@ -386,10 +484,16 @@ export function App() {
         <dl className="stats">
           <dt>p50</dt>
           <dd>{run ? formatMs(run.p50Ms) : "—"}</dd>
+          <dt>Model p50</dt>
+          <dd>{run ? formatMs(run.generateP50Ms) : "—"}</dd>
           <dt>Queue p50</dt>
           <dd>{run ? formatMs(run.queueP50Ms) : "—"}</dd>
           <dt>SQL p50</dt>
           <dd>{run ? formatMs(run.sqlP50Ms) : "—"}</dd>
+          <dt>Throughput</dt>
+          <dd>{run ? `${formatCount(run.throughputPerSec)}/s` : "—"}</dd>
+          <dt>Model calls</dt>
+          <dd>{run ? run.modelCalls.toLocaleString("en-US") : "—"}</dd>
         </dl>
         <div className="log">
           <p>
