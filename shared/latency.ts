@@ -1,4 +1,4 @@
-/** Generation budget held inside each model slot during a load run. */
+/** Service time the expected p95 curve uses before a run is measured. */
 export const GENERATION_BUDGET_MS = 100;
 
 export const MAX_PEOPLE = 1000;

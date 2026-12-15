@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { callCostUsd } from "../shared/cost.ts";
+import { callCostUsd, sumCallCostUsd } from "../shared/cost.ts";
 import { formatUsd } from "../src/format.ts";
 import { runBurst } from "./load.ts";
 
@@ -11,6 +11,18 @@ describe("cost", () => {
     assert.equal(callCostUsd("gpt-6-luna-2026-11-01", { input: 1_000_000, output: 0 }), 0.1);
     assert.equal(callCostUsd("gpt-6.3-astra", { input: 0, output: 1_000_000 }), 40);
     assert.equal(callCostUsd("some-other-model", { input: 10, output: 10 }), null);
+  });
+
+  it("sums each priced call and skips a call with no rate", () => {
+    const total = sumCallCostUsd([
+      { model: "gpt-6-luna", tokens: { input: 0, output: 1_000_000 } },
+      { model: "gpt-6-luna", tokens: { input: 0, output: 1_000_000 } },
+      { model: "some-other-model", tokens: { input: 10, output: 10 } },
+      {},
+    ]);
+    assert.equal(total, 1);
+    assert.equal(sumCallCostUsd([]), null);
+    assert.equal(sumCallCostUsd([{ model: "some-other-model", tokens: { input: 1, output: 1 } }]), null);
   });
 
   it("formats a small estimate without rounding it away", () => {

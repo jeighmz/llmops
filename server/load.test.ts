@@ -3,7 +3,7 @@ import { describe, it } from "node:test";
 import { LOAD_QUESTION } from "../shared/examples.ts";
 import { ask } from "./ask.ts";
 import { handle } from "./handle.ts";
-import { runBurst } from "./load.ts";
+import { runBurst, runLoad } from "./load.ts";
 import { compile } from "./planner.ts";
 
 describe("load", { concurrency: 1 }, () => {
@@ -57,5 +57,25 @@ describe("load", { concurrency: 1 }, () => {
     assert.equal(response.status, 422);
     assert.match(body.error ?? "", /model/i);
     await assert.rejects(() => ask(question, { cache: false, paceMs: 0, source: "desk" }), /model/i);
+  });
+
+  it("fails each person when the model is not configured", async () => {
+    const previous = process.env.OPENAI_API_KEY;
+    delete process.env.OPENAI_API_KEY;
+    try {
+      const report = await runLoad(3, 2, LOAD_QUESTION);
+      assert.equal(report.errors, 3);
+      assert.equal(report.run.entries.length, 3);
+      assert.deepEqual(
+        report.run.entries.map((entry) => entry.user).sort((a, b) => a - b),
+        [1, 2, 3],
+      );
+      assert.ok(
+        report.run.entries.every((entry) => !entry.ok && entry.rows === 0 && entry.error === "The model did not answer."),
+      );
+    } finally {
+      if (previous === undefined) delete process.env.OPENAI_API_KEY;
+      else process.env.OPENAI_API_KEY = previous;
+    }
   });
 });

@@ -14,3 +14,19 @@ export function callCostUsd(model: string, tokens: { input: number; output: numb
   if (tokens.input < 0 || tokens.output < 0) return null;
   return (tokens.input * rate.input + tokens.output * rate.output) / 1_000_000;
 }
+
+/** Sum of priced calls. Null when none of them have a listed rate. */
+export function sumCallCostUsd(
+  calls: ReadonlyArray<{ model?: string; tokens?: { input: number; output: number } }>,
+): number | null {
+  let total = 0;
+  let priced = 0;
+  for (const call of calls) {
+    if (!call.model || !call.tokens) continue;
+    const cost = callCostUsd(call.model, call.tokens);
+    if (cost == null) continue;
+    total += cost;
+    priced += 1;
+  }
+  return priced === 0 ? null : total;
+}

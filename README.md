@@ -29,7 +29,7 @@ Ask calls the selected model and shows the SQL it writes, next to that model's n
 
 ## Latency
 
-The right side measures the question you asked: Success or Failure, the p95 chart, p50, queue p50, SQL p50, and each person's estimated call cost. Drag people or switch slots to remeasure. The total for that run is on the left.
+The right side measures the question you asked: Success or Failure, the p95 chart, p50, queue p50, SQL p50, and the cost of each person's model call. Drag people or switch slots to remeasure. The total on the left is the sum of those calls.
 
 ## Tests
 
@@ -49,7 +49,7 @@ Covers the compiler, the refusal of writes, and the queue: fewer slots produce a
 | `GET` | `/health` | `{ "ok": true }` |
 | `GET` | `/api/health` | `{ "ok": true, "model": null, "budgetMs": 100, "pool": { ... } }` |
 
-`people` is clamped to 1–1,000 and `slots` to 1–200. A second load measurement while one is running returns 429.
+`people` is clamped to 1–1,000 and `slots` to 1–200. `/api/load` calls the model once per person. A second load measurement while one is running returns 429.
 
 `/api/query` returns the SQL, rows, whether it came from the compiler, the cache, or the model, and a timing split (`queue`, `generate`, `sql`, `total`) on the `Server-Timing` header.
 
@@ -66,4 +66,4 @@ npm run build
 PORT=3000 npm start
 ```
 
-Questions the compiler does not know are sent to OpenAI `gpt-6-luna` when `OPENAI_API_KEY` is set. Set `OPENAI_MODEL` to use a different model id. The load run does not call it. Without a key, `model` in `/api/health` stays `null` and unknown questions return the compiler hint.
+Ask and each person in a load run call OpenAI `gpt-6-luna` when `OPENAI_API_KEY` is set. Set `OPENAI_MODEL` to use a different model id. Without a key, `model` in `/api/health` stays `null`, and both the desk and each load person fail with "The model did not answer."

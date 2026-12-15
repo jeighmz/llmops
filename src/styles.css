@@ -163,6 +163,12 @@ h1 {
   max-width: 42rem;
 }
 
+.total {
+  margin: 32px 0 0;
+  max-width: 42rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .result > p,
 .table-wrap > p {
   margin: 0 0 12px;
@@ -467,6 +473,7 @@ input[type="range"]::-moz-range-thumb {
   .stats,
   .lede,
   .result,
+  .total,
   .caption {
     max-width: calc(100vw - 40px);
   }

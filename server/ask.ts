@@ -56,9 +56,27 @@ function remember(key: string, value: Cached): void {
   }
 }
 
+/** One guarded SELECT from the model. No compiler fallback. */
+async function modelSql(question: string): Promise<{ sql: string; model: string; tokens: { input: number; output: number } }> {
+  let modeled: Awaited<ReturnType<typeof writeSql>> = null;
+  try {
+    modeled = await writeSql(question);
+  } catch {
+    throw httpError(422, "The model did not answer.");
+  }
+  if (!modeled) throw httpError(422, "The model did not answer.");
+  try {
+    return { sql: guardSql(modeled.sql), model: modeled.model, tokens: modeled.tokens };
+  } catch {
+    const error = httpError(422, "The model did not produce a SELECT the desk can run.");
+    Object.assign(error, { model: modeled.model, tokens: modeled.tokens });
+    throw error;
+  }
+}
+
 export async function ask(
   question: string,
-  options: { cache: boolean; paceMs: number; source: "desk" | "load"; sql?: string },
+  options: { cache: boolean; paceMs: number; source: "desk" | "load"; sql?: string; callModel?: boolean },
 ): Promise<Answer> {
   const text = question.trim();
   if (!text) throw httpError(400, "Ask a question first.");
@@ -80,44 +98,39 @@ export async function ask(
   const started = performance.now();
   await pool.acquire();
   const acquired = performance.now();
+  let generateDone = acquired;
+  let sqlStarted = false;
+  let model: string | undefined;
+  let tokens: { input: number; output: number } | undefined;
   try {
     let sql: string;
     let intent: string;
     let planner: "compiler" | "model" = "compiler";
-    let model: string | undefined;
-    let tokens: { input: number; output: number } | undefined;
 
-    if (options.source === "desk") {
-      let modeled: Awaited<ReturnType<typeof writeSql>> = null;
-      try {
-        modeled = await writeSql(text);
-      } catch {
-        throw httpError(422, "The model did not answer.");
-      }
-      if (!modeled) throw httpError(422, "The model did not answer.");
-      try {
-        sql = guardSql(modeled.sql);
-      } catch {
-        throw httpError(422, "The model did not produce a SELECT the desk can run.");
-      }
+    if (options.source === "desk" || options.callModel) {
+      const written = await modelSql(text);
+      generateDone = performance.now();
+      sql = written.sql;
       intent = "written by the model";
       planner = "model";
-      model = modeled.model;
-      tokens = modeled.tokens;
+      model = written.model;
+      tokens = written.tokens;
     } else if (options.sql) {
       sql = guardSql(options.sql);
       intent = "the statement on the desk";
+      if (options.paceMs > 0) await sleep(options.paceMs);
+      generateDone = performance.now();
     } else {
       const compiled = compile(text);
       if (!compiled.ok) throw httpError(422, compiled.message);
       sql = guardSql(compiled.sql.replace(/\n{2,}/g, "\n"));
       intent = compiled.intent;
+      if (options.paceMs > 0) await sleep(options.paceMs);
+      generateDone = performance.now();
     }
 
-    if (options.paceMs > 0) await sleep(options.paceMs);
-    const generated = performance.now();
-
     let rows: Record<string, unknown>[];
+    sqlStarted = true;
     try {
       rows = execute(sql);
     } catch {
@@ -127,8 +140,8 @@ export async function ask(
     const timing = {
       totalMs: elapsed(started, finished),
       queueMs: elapsed(started, acquired),
-      generateMs: elapsed(acquired, generated),
-      sqlMs: elapsed(generated, finished),
+      generateMs: elapsed(acquired, generateDone),
+      sqlMs: elapsed(generateDone, finished),
     };
     const columns = rows[0] ? Object.keys(rows[0]) : [];
     const stored: Cached = { sql, intent, planner, columns, rows, rowCount: rows.length, model, tokens };
@@ -140,14 +153,18 @@ export async function ask(
     const timing = {
       totalMs: elapsed(started, finished),
       queueMs: elapsed(started, acquired),
-      generateMs: 0,
-      sqlMs: 0,
-      ok: false,
-      cache: false,
-      source: options.source,
+      generateMs: elapsed(acquired, sqlStarted ? generateDone : finished),
+      sqlMs: sqlStarted ? elapsed(generateDone, finished) : 0,
     };
-    record(timing);
-    if (error instanceof Error) Object.assign(error, { timing });
+    record({ ...timing, ok: false, cache: false, source: options.source });
+    if (error instanceof Error) {
+      const billed = error as Error & { model?: string; tokens?: { input: number; output: number } };
+      Object.assign(error, { timing });
+      if (model && tokens) {
+        billed.model = model;
+        billed.tokens = tokens;
+      }
+    }
     throw error;
   } finally {
     pool.release();

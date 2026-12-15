@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { callCostUsd } from "../shared/cost.ts";
+import { sumCallCostUsd } from "../shared/cost.ts";
 import { EXAMPLES } from "../shared/examples.ts";
 import { DEFAULT_PEOPLE, DEFAULT_SLOTS, MAX_PEOPLE, SLOT_CHOICES, expectedP95 } from "../shared/latency.ts";
 import { Chart } from "./Chart.tsx";
@@ -40,6 +40,8 @@ type TraceEntry = {
   totalMs: number;
   finishedMs: number;
   error?: string;
+  model?: string;
+  tokens?: { input: number; output: number };
 };
 
 type RunLog = {
@@ -81,10 +83,12 @@ function formatCell(value: unknown): string {
   return String(value);
 }
 
-function traceLine(entry: TraceEntry, perCall: number | null): string {
-  if (!entry.ok) return entry.error ?? "The query failed.";
-  const timing = `${formatMs(entry.totalMs)} · queue ${formatMs(entry.queueMs)} · slot ${formatMs(entry.generateMs)} · sql ${formatMs(entry.sqlMs)}`;
-  return perCall == null ? timing : `${timing} · ${formatUsd(perCall)}`;
+function traceLine(entry: TraceEntry): string {
+  const cost = sumCallCostUsd([entry]);
+  const price = cost == null ? "" : ` · ${formatUsd(cost)}`;
+  if (!entry.ok) return `${entry.error ?? "The query failed."}${price}`;
+  const timing = `${formatMs(entry.totalMs)} · queue ${formatMs(entry.queueMs)} · model ${formatMs(entry.generateMs)} · sql ${formatMs(entry.sqlMs)}`;
+  return `${timing}${price}`;
 }
 
 function modelName(answer: Answer | null): string {
@@ -121,9 +125,8 @@ export function App() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [log, setLog] = useState<RunLog | null>(null);
 
-  const measuredSql = answer && answer.question.trim() === measuredQuestion.trim() ? answer.sql : "";
-  const requestRef = useRef({ people, slots, question: measuredQuestion, sql: measuredSql });
-  requestRef.current = { people, slots, question: measuredQuestion, sql: measuredSql };
+  const requestRef = useRef({ people, slots, question: measuredQuestion });
+  requestRef.current = { people, slots, question: measuredQuestion };
   const inflight = useRef(false);
   const pending = useRef(false);
   const shownRunId = useRef(0);
@@ -149,14 +152,12 @@ export function App() {
           people: snapshot.people,
           slots: snapshot.slots,
           question: snapshot.question,
-          sql: snapshot.sql || undefined,
         });
         if (
           pending.current ||
           snapshot.people !== requestRef.current.people ||
           snapshot.slots !== requestRef.current.slots ||
-          snapshot.question !== requestRef.current.question ||
-          snapshot.sql !== requestRef.current.sql
+          snapshot.question !== requestRef.current.question
         ) {
           pending.current = true;
           continue;
@@ -189,7 +190,7 @@ export function App() {
       void runRef.current();
     }, 280);
     return () => clearTimeout(timer);
-  }, [people, slots, measuredQuestion, measuredSql]);
+  }, [people, slots, measuredQuestion]);
 
   useEffect(() => {
     const node = logList.current;
@@ -245,10 +246,7 @@ export function App() {
   const shown = measured && !measuring ? measured.p95 : expected;
   const visible = points.filter((point) => point.slots === slots && point.question === measuredQuestion);
   const deskAnswer = answer && answer.question.trim() === measuredQuestion.trim() ? answer : null;
-  const perCall =
-    deskAnswer && deskAnswer.model && deskAnswer.tokens ? callCostUsd(deskAnswer.model, deskAnswer.tokens) : null;
-  const runPeople = log?.people ?? people;
-  const totalCost = perCall == null ? null : perCall * runPeople;
+  const totalCost = sumCallCostUsd(log?.entries ?? []);
   const peopleWord = people === 1 ? "person" : "people";
   const shownRows = deskAnswer?.rows.slice(0, 12) ?? [];
   const numeric = new Set(
@@ -304,6 +302,8 @@ export function App() {
             {queryError}
           </p>
         ) : null}
+
+        {!deskAnswer && totalCost != null ? <p className="total">Estimated total {formatUsd(totalCost)}</p> : null}
 
         {deskAnswer ? (
           <div className="result">
@@ -376,6 +376,7 @@ export function App() {
             </button>
           ))}
         </div>
+        <p className="note">Each person makes a live model call. The cost on a line is that call.</p>
         {measuring && live ? (
           <p className="live">
             {live.inUse} of {live.size} slots busy, {live.waiting} waiting
@@ -408,7 +409,7 @@ export function App() {
             {log?.entries.map((entry) => (
               <li key={`${log.id}-${entry.user}`} className={entry.ok ? undefined : "failed"}>
                 <span>Person {entry.user}</span>
-                <span>{traceLine(entry, perCall)}</span>
+                <span>{traceLine(entry)}</span>
               </li>
             ))}
           </ol>

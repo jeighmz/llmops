@@ -8,6 +8,8 @@ export type TraceEntry = {
   rows: number;
   finishedMs: number;
   error?: string;
+  model?: string;
+  tokens?: { input: number; output: number };
 };
 
 export type RunLog = {

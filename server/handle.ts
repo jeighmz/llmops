@@ -77,12 +77,11 @@ export async function handle(req: Request, ip = "local"): Promise<Response> {
     if (req.method === "POST" && url.pathname === "/api/load") {
       if (!allow("load", ip, 120, 60_000)) throw httpError(429, "Too many measurements. Wait a moment.");
       const body = await readJson(req);
-      const sql = typeof body.sql === "string" ? body.sql : undefined;
-      const report = await runLoad(Number(body.people), Number(body.slots), String(body.question ?? ""), sql);
+      const report = await runLoad(Number(body.people), Number(body.slots), String(body.question ?? ""));
       return json(report, 200, {
         totalMs: report.wallMs,
         queueMs: report.queueP50Ms,
-        generateMs: report.budgetMs,
+        generateMs: report.generateP50Ms,
         sqlMs: report.sqlP50Ms,
       });
     }
