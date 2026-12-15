@@ -231,7 +231,6 @@ export function App() {
   const shown = measured && !measuring ? measured.p95 : expected;
   const visible = points.filter((point) => point.slots === slots);
   const peopleWord = people === 1 ? "person" : "people";
-  const slotWord = slots === 1 ? "slot" : "slots";
 
   const shownRows = answer?.rows.slice(0, 12) ?? [];
   const numeric = new Set(
@@ -330,7 +329,7 @@ export function App() {
         </p>
         <p className="caption">
           {measuring ? "Measuring" : measured ? "Measured" : "Expected"} p95 with {people} {peopleWord} and {slots}{" "}
-          {slotWord}.
+          slots.
         </p>
         <Chart people={people} slots={slots} points={visible} />
         <label className="people" htmlFor="people">
@@ -351,7 +350,7 @@ export function App() {
         <div className="slots" role="group" aria-label="Model slots">
           {SLOT_CHOICES.map((choice) => (
             <button key={choice} type="button" aria-pressed={slots === choice} onClick={() => setSlots(choice)}>
-              {choice} {choice === 1 ? "slot" : "slots"}
+              {choice} slots
             </button>
           ))}
         </div>
