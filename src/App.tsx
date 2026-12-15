@@ -319,14 +319,14 @@ export function App() {
       </section>
 
       <section className="load" aria-busy={measuring} aria-label="Latency">
-        <p className="conversion">{conversion}</p>
+        <p className={conversion === "—" ? "conversion is-idle" : "conversion"}>{conversion}</p>
         <p className="figure">
           {Math.round(shown).toLocaleString("en-US")}
           <span> ms</span>
         </p>
         <p className="caption">
           {measuring ? "Measuring" : measured ? "Measured" : "Expected"} p95 with {people} {peopleWord} and {slots}{" "}
-          slots.
+          slots
         </p>
         <Chart people={people} slots={slots} points={visible} />
         <label className="people" htmlFor="people">
@@ -373,11 +373,11 @@ export function App() {
           <p>
             {log
               ? log.entries.length < log.people
-                ? `${log.entries.length} of ${log.people} people logged.`
-                : `${log.entries.length} ${log.entries.length === 1 ? "person" : "people"} logged.`
+                ? `${log.entries.length} of ${log.people} people logged`
+                : `${log.entries.length} ${log.entries.length === 1 ? "person" : "people"} logged`
               : measuring
-                ? "Log cleared for this calculation."
-                : "Each person in a calculation is logged here."}
+                ? "Log cleared for this calculation"
+                : "Each person in a calculation is logged here"}
           </p>
           <ol ref={logList} aria-label="People in this calculation">
             {log?.entries.map((entry) => (
