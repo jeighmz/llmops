@@ -70,7 +70,7 @@ export async function handle(req: Request, ip = "local"): Promise<Response> {
     if (req.method === "POST" && url.pathname === "/api/query") {
       if (!allow("query", ip, 120, 60_000)) throw httpError(429, "Too many questions. Wait a moment.");
       const body = await readJson(req);
-      const result = await ask(String(body.question ?? ""), { cache: true, paceMs: 0, source: "desk" });
+      const result = await ask(String(body.question ?? ""), { cache: false, paceMs: 0, source: "desk" });
       return json(result, 200, result.timing);
     }
 

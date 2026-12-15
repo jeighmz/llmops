@@ -1,8 +1,8 @@
 # Bench
 
-A text-to-SQL desk for a small harbor dataset, and a view of how latency changes when more people ask at once.
+A text-to-SQL desk for a small harbor dataset.
 
-The left side answers a question. The right side runs that same kind of work for many people through a fixed number of slots, and plots the wait.
+The left side answers a question with the model name and the SQL it wrote. The right side shows whether that conversion succeeded, the latency chart, and the latency numbers.
 
 ## Run it
 
@@ -25,38 +25,11 @@ Type a question and press **Ask**, or use one of the ready-made ones:
 - Average delay by flag
 - Which five vessels waited the longest?
 
-The desk compiles one `SELECT`, runs it, and shows the SQL and the rows. The data is vessels, berths, calls, and cargo for January–March 2026. Ask again with the same wording and the answer comes from cache.
+Ask calls the selected model and shows the SQL it writes, next to that model's name. The five examples are not filled in from the compiler. The data is vessels, berths, calls, and cargo for January–March 2026.
 
-Questions it cannot compile get a short hint. Other questions it handles include busiest berth, vessels still alongside, counts (“how many container ships fly Panama?”), and lists (“list the berths”).
+## Latency
 
-## Read the latency chart
-
-The large number is **p95** for a burst of people asking at the same time.
-
-- Drag **people asking at once** (1–1,000). After you pause, Bench measures that burst and adds a dot to the staircase.
-- Switch **25 slots**, **100 slots**, or **200 slots**. Fewer slots means the staircase steps up sooner. Changing slots keeps earlier dots only for that slot count.
-
-The line is the expected p95. Dots are measured runs. Expected time assumes each person holds a slot for 100 ms. Measured time sits a little above that, because SQL still runs.
-
-Under the summary, a log lists every person in that calculation: total time, queue, slot hold, SQL, and row count. Moving the slider or changing the slot count clears the log before the next calculation fills it. Lines appear as each person finishes.
-
-Under the chart:
-
-| Reading | What it is |
-| --- | --- |
-| p50 | Typical person in the burst |
-| Queue p50 | Time spent waiting for a free slot |
-| SQL p50 | Time spent running the query |
-| Throughput | People finished per second of the whole burst |
-| Event loop busy | Share of the burst the process was actually working |
-| Event loop delay | p95 delay of the Node.js event loop |
-| Errors | Queries in the burst that failed |
-
-SQL stays well under a millisecond, and the event loop stays nearly idle, while queue time grows with the number of people. The wait is the slot queue.
-
-The 100 ms is a stand-in for one model generation. The load run does not call a model. Every person in one measurement shares a single request and one pool of slots, so the browser’s connection limit does not distort the curve.
-
-The question used for every load run is fixed: “Which berth has the longest average delay?” Typing a different question on the left does not change the chart.
+The right side shows Success or Failure for the question you just asked, the p95 chart, and p50, queue p50, and SQL p50. Drag people or switch slots to remeasure.
 
 ## Tests
 

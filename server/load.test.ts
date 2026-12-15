@@ -4,6 +4,7 @@ import { LOAD_QUESTION } from "../shared/examples.ts";
 import { ask } from "./ask.ts";
 import { handle } from "./handle.ts";
 import { runBurst } from "./load.ts";
+import { compile } from "./planner.ts";
 
 describe("load", { concurrency: 1 }, () => {
   it("queues when slots run out, while SQL stays cheap", async () => {
@@ -32,28 +33,29 @@ describe("load", { concurrency: 1 }, () => {
     assert.ok(second.run.entries.every((entry) => entry.user === 1 || entry.user === 2));
   });
 
-  it("serves a repeated desk question from cache", async () => {
-    const first = await ask(LOAD_QUESTION, { cache: true, paceMs: 0, source: "desk" });
-    const second = await ask(LOAD_QUESTION, { cache: true, paceMs: 0, source: "desk" });
-    assert.equal(second.planner, "cache");
-    assert.equal(second.cache, true);
-    assert.equal(second.timing.queueMs, 0);
-    assert.ok(second.rows.length > 0);
-    assert.ok(second.timing.totalMs <= first.timing.totalMs);
-  });
-
-  it("answers through the HTTP handler", async () => {
+  it("asks the model for a desk question instead of returning compiled SQL", async () => {
+    const question = "Average delay by flag";
+    const plan = compile(question);
+    assert.equal(plan.ok, true);
+    if (!plan.ok) return;
     const response = await handle(
       new Request("http://bench.local/api/query", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ question: "Average delay by flag" }),
+        body: JSON.stringify({ question }),
       }),
     );
-    assert.equal(response.status, 200);
-    assert.match(response.headers.get("server-timing") ?? "", /sql;dur=/);
-    const body = (await response.json()) as { sql: string; rows: unknown[] };
-    assert.match(body.sql, /^SELECT/i);
-    assert.ok(body.rows.length > 0);
+    const body = (await response.json()) as { sql?: string; planner?: string; model?: string; error?: string };
+    assert.notEqual(body.sql, plan.sql);
+    if (process.env.OPENAI_API_KEY) {
+      assert.equal(response.status, 200);
+      assert.equal(body.planner, "model");
+      assert.ok(body.model);
+      assert.match(body.sql ?? "", /^SELECT/i);
+      return;
+    }
+    assert.equal(response.status, 422);
+    assert.match(body.error ?? "", /model/i);
+    await assert.rejects(() => ask(question, { cache: false, paceMs: 0, source: "desk" }), /model/i);
   });
 });

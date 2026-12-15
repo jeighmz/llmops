@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { EXAMPLES, LOAD_QUESTION } from "../shared/examples.ts";
 import { DEFAULT_PEOPLE, DEFAULT_SLOTS, MAX_PEOPLE, SLOT_CHOICES, expectedP95 } from "../shared/latency.ts";
 import { Chart } from "./Chart.tsx";
-import { formatCount, formatMs } from "./format.ts";
+import { formatMs } from "./format.ts";
 
 type Timing = { totalMs: number; queueMs: number; generateMs: number; sqlMs: number };
 
@@ -10,6 +10,7 @@ type Answer = {
   question: string;
   sql: string;
   planner: "compiler" | "model" | "cache";
+  model?: string;
   columns: string[];
   rows: Record<string, unknown>[];
   rowCount: number;
@@ -24,43 +25,6 @@ type LoadRun = {
   p95Ms: number;
   queueP50Ms: number;
   sqlP50Ms: number;
-  throughputPerSec: number;
-  eventLoopUtilization: number;
-  eventLoopDelayP95Ms: number;
-  errors: number;
-  run: RunLog;
-};
-
-type PoolLive = { size: number; inUse: number; waiting: number };
-
-type TraceEntry = {
-  user: number;
-  ok: boolean;
-  queueMs: number;
-  generateMs: number;
-  sqlMs: number;
-  totalMs: number;
-  rows: number;
-  finishedMs: number;
-  error?: string;
-};
-
-type RunLog = {
-  id: number;
-  people: number;
-  slots: number;
-  budgetMs: number;
-  entries: TraceEntry[];
-};
-
-const LABELS: Record<string, string> = {
-  avg_delay_min: "avg delay, min",
-  total_delay_min: "total delay, min",
-  delay_min: "delay, min",
-  draft_m: "draft, m",
-  loa_m: "length, m",
-  max_loa_m: "max length, m",
-  max_draft_m: "max draft, m",
 };
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
@@ -74,6 +38,16 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data;
 }
 
+const LABELS: Record<string, string> = {
+  avg_delay_min: "avg delay, min",
+  total_delay_min: "total delay, min",
+  delay_min: "delay, min",
+  draft_m: "draft, m",
+  loa_m: "length, m",
+  max_loa_m: "max length, m",
+  max_draft_m: "max draft, m",
+};
+
 function columnName(key: string): string {
   return LABELS[key] ?? key.replaceAll("_", " ");
 }
@@ -84,10 +58,11 @@ function formatCell(value: unknown): string {
   return String(value);
 }
 
-function traceLine(entry: TraceEntry): string {
-  if (!entry.ok) return entry.error ?? "The query failed.";
-  const rows = `${entry.rows} ${entry.rows === 1 ? "row" : "rows"}`;
-  return `${formatMs(entry.totalMs)} · queue ${formatMs(entry.queueMs)} · slot ${formatMs(entry.generateMs)} · sql ${formatMs(entry.sqlMs)} · ${rows}`;
+function modelName(answer: Answer | null): string {
+  if (!answer) return "—";
+  if (answer.model) return answer.model;
+  if (answer.planner === "cache") return "Cache";
+  return "—";
 }
 
 function timingSentence(answer: Answer): string {
@@ -112,17 +87,13 @@ export function App() {
   const [measuring, setMeasuring] = useState(false);
   const [run, setRun] = useState<LoadRun | null>(null);
   const [points, setPoints] = useState<Array<{ people: number; slots: number; p95: number }>>([]);
-  const [live, setLive] = useState<PoolLive | null>(null);
+  const [live, setLive] = useState<{ size: number; inUse: number; waiting: number } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [log, setLog] = useState<RunLog | null>(null);
 
   const requestRef = useRef({ people, slots });
   requestRef.current = { people, slots };
   const inflight = useRef(false);
   const pending = useRef(false);
-  const shownRunId = useRef(0);
-  const acceptNew = useRef(false);
-  const logList = useRef<HTMLOListElement>(null);
   const runRef = useRef<() => Promise<void>>(async () => {});
 
   runRef.current = async () => {
@@ -136,8 +107,6 @@ export function App() {
     try {
       do {
         pending.current = false;
-        acceptNew.current = true;
-        setLog(null);
         const snapshot = { ...requestRef.current };
         const report = await postJson<LoadRun>("/api/load", {
           people: snapshot.people,
@@ -153,9 +122,6 @@ export function App() {
           continue;
         }
         setRun(report);
-        shownRunId.current = report.run.id;
-        acceptNew.current = false;
-        setLog(report.run);
         setPoints((current) => {
           const rest = current.filter((point) => !(point.slots === report.slots && point.people === report.people));
           return [...rest, { people: report.people, slots: report.slots, p95: report.p95Ms }];
@@ -172,8 +138,6 @@ export function App() {
   };
 
   useEffect(() => {
-    acceptNew.current = true;
-    setLog(null);
     const timer = setTimeout(() => {
       void runRef.current();
     }, 280);
@@ -181,22 +145,14 @@ export function App() {
   }, [people, slots]);
 
   useEffect(() => {
-    const node = logList.current;
-    if (node) node.scrollTop = node.scrollHeight;
-  }, [log?.id, log?.entries.length]);
-
-  useEffect(() => {
     if (!measuring) return;
     let cancel = false;
     const tick = async () => {
       try {
         const response = await fetch("/api/metrics");
-        const body = (await response.json()) as { pool?: PoolLive; run?: RunLog };
-        if (cancel) return;
-        if (body.pool) setLive(body.pool);
-        if (!body.run) return;
-        const stale = acceptNew.current && body.run.id === shownRunId.current && body.run.entries.length > 0;
-        if (!stale) setLog(body.run);
+        const body = (await response.json()) as { pool?: { size: number; inUse: number; waiting: number } };
+        if (cancel || !body.pool) return;
+        setLive(body.pool);
       } catch {
         /* The chart still has the expected curve if the poll misses. */
       }
@@ -231,19 +187,17 @@ export function App() {
   const shown = measured && !measuring ? measured.p95 : expected;
   const visible = points.filter((point) => point.slots === slots);
   const peopleWord = people === 1 ? "person" : "people";
-
   const shownRows = answer?.rows.slice(0, 12) ?? [];
   const numeric = new Set(
     answer?.columns.filter((key) => shownRows.every((row) => row[key] == null || typeof row[key] === "number")) ?? [],
   );
+  const conversion = queryError ? "Failure" : answer ? "Success" : "—";
 
   return (
     <main className="bench">
       <section className="desk">
         <h1>Bench</h1>
-        <p className="lede">
-          A text-to-SQL desk for harbor movements. Drag the people slider to see latency change as the slots fill up.
-        </p>
+        <p className="lede">A text-to-SQL desk for harbor movements. Pick a question and check whether the agent wrote SQL.</p>
 
         <form
           className="ask"
@@ -284,9 +238,10 @@ export function App() {
         {answer ? (
           <div className="result">
             <p>{timingSentence(answer)}</p>
+            <p>Model: {modelName(answer)}</p>
             <pre>{answer.sql}</pre>
             {shownRows.length === 0 ? (
-              <p>The query ran and returned no rows.</p>
+              <p>The query ran and returned nothing.</p>
             ) : (
               <div className="table-wrap">
                 <table>
@@ -311,18 +266,14 @@ export function App() {
                     ))}
                   </tbody>
                 </table>
-                {answer.rowCount > shownRows.length ? (
-                  <p>
-                    Showing {shownRows.length} of {answer.rowCount} rows.
-                  </p>
-                ) : null}
               </div>
             )}
           </div>
         ) : null}
       </section>
 
-      <section className="load" aria-busy={measuring}>
+      <section className="load" aria-busy={measuring} aria-label="Latency">
+        <p className="conversion">{conversion}</p>
         <p className="figure">
           {Math.round(shown).toLocaleString("en-US")}
           <span> ms</span>
@@ -371,39 +322,7 @@ export function App() {
           <dd>{run ? formatMs(run.queueP50Ms) : "—"}</dd>
           <dt>SQL p50</dt>
           <dd>{run ? formatMs(run.sqlP50Ms) : "—"}</dd>
-          <dt>Throughput</dt>
-          <dd>{run ? `${formatCount(run.throughputPerSec)} a second` : "—"}</dd>
-          <dt>Event loop busy</dt>
-          <dd>{run ? `${Math.round(run.eventLoopUtilization * 100)}%` : "—"}</dd>
-          <dt>Event loop delay</dt>
-          <dd>{run ? formatMs(run.eventLoopDelayP95Ms) : "—"}</dd>
-          <dt>Errors</dt>
-          <dd>{run ? run.errors : "—"}</dd>
         </dl>
-        <div className="log">
-          <p>
-            {log
-              ? log.entries.length < log.people
-                ? `${log.entries.length} of ${log.people} people logged.`
-                : `${log.entries.length} ${log.entries.length === 1 ? "person" : "people"} logged.`
-              : measuring
-                ? "Log cleared for this calculation."
-                : "Each person in a calculation is logged here."}
-          </p>
-          <ol ref={logList} aria-label="People in this calculation">
-            {log?.entries.map((entry) => (
-              <li key={`${log.id}-${entry.user}`} className={entry.ok ? undefined : "failed"}>
-                <span>Person {entry.user}</span>
-                <span>{traceLine(entry)}</span>
-              </li>
-            ))}
-          </ol>
-        </div>
-        <p className="note">
-          p95 steps up by one generation whenever the slots are full. Everyone in the run shares those slots, and each
-          slot is held for 100 ms instead of calling the model. SQL still runs. A quiet event loop means the wait is the
-          queue.
-        </p>
       </section>
     </main>
   );

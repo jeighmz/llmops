@@ -81,35 +81,34 @@ export async function ask(
   await pool.acquire();
   const acquired = performance.now();
   try {
-    const compiled = compile(text);
     let sql: string;
     let intent: string;
     let planner: "compiler" | "model" = "compiler";
     let model: string | undefined;
     let tokens: { input: number; output: number } | undefined;
 
-    if (compiled.ok) {
-      sql = guardSql(compiled.sql.replace(/\n{2,}/g, "\n"));
-      intent = compiled.intent;
-    } else if (options.source === "desk") {
+    if (options.source === "desk") {
       let modeled: Awaited<ReturnType<typeof writeSql>> = null;
       try {
         modeled = await writeSql(text);
       } catch {
-        throw httpError(422, `The model did not answer. ${compiled.message}`);
+        throw httpError(422, "The model did not answer.");
       }
-      if (!modeled) throw httpError(422, compiled.message);
+      if (!modeled) throw httpError(422, "The model did not answer.");
       try {
         sql = guardSql(modeled.sql);
       } catch {
-        throw httpError(422, `The model did not produce a SELECT the desk can run. ${compiled.message}`);
+        throw httpError(422, "The model did not produce a SELECT the desk can run.");
       }
       intent = "written by the model";
       planner = "model";
       model = modeled.model;
       tokens = modeled.tokens;
     } else {
-      throw httpError(422, compiled.message);
+      const compiled = compile(text);
+      if (!compiled.ok) throw httpError(422, compiled.message);
+      sql = guardSql(compiled.sql.replace(/\n{2,}/g, "\n"));
+      intent = compiled.intent;
     }
 
     if (options.paceMs > 0) await sleep(options.paceMs);

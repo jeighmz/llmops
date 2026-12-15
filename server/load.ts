@@ -1,4 +1,4 @@
-import { eventLoopUtilization, monitorEventLoopDelay, performance } from "node:perf_hooks";
+import { performance } from "node:perf_hooks";
 import { GENERATION_BUDGET_MS, MAX_PEOPLE, MAX_SLOTS, summarize } from "../shared/latency.ts";
 import { ask, type Timing } from "./ask.ts";
 import { execute } from "./db.ts";
@@ -19,8 +19,6 @@ export type LoadReport = {
   queueP50Ms: number;
   sqlP50Ms: number;
   throughputPerSec: number;
-  eventLoopUtilization: number;
-  eventLoopDelayP95Ms: number;
   errors: number;
   run: RunLog;
 };
@@ -55,16 +53,12 @@ export async function runBurst(input: {
   running = true;
   pool.setSize(slots);
   beginRun({ people, slots, budgetMs: paceMs });
-  const histogram = monitorEventLoopDelay({ resolution: 1 });
-  histogram.enable();
-  const loopStart = eventLoopUtilization();
   const wallStart = performance.now();
   try {
     const results = await Promise.all(
       Array.from({ length: people }, (_, index) => runPerson(index + 1, question, paceMs, wallStart)),
     );
     const wallMs = Math.round((performance.now() - wallStart) * 100) / 100;
-    const loop = eventLoopUtilization(loopStart);
     const ok = results.filter((entry) => entry.ok);
     const totals = summarize(ok.map((entry) => entry.totalMs));
     const queues = summarize(ok.map((entry) => entry.queueMs));
@@ -81,13 +75,10 @@ export async function runBurst(input: {
       queueP50Ms: round(queues.p50),
       sqlP50Ms: round(sql.p50),
       throughputPerSec: round(people / Math.max(wallMs / 1000, 0.001)),
-      eventLoopUtilization: round(loop.utilization),
-      eventLoopDelayP95Ms: round(histogram.percentile(95) / 1e6),
       errors,
       run: currentRun(),
     };
   } finally {
-    histogram.disable();
     running = false;
   }
 }
