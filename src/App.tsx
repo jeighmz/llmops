@@ -302,6 +302,7 @@ export function App() {
         : "—";
   const scored = EXAMPLES.filter((item) => grades[item] != null).length;
   const passed = EXAMPLES.filter((item) => grades[item] === true).length;
+  const verdict = !asking && deskAnswer?.grade ? (deskAnswer.grade.pass ? "Pass" : "Fail") : null;
   const rings =
     sweepPace != null && Math.abs(serviceMs - sweepPace) < 1
       ? sweepPoints.filter((point) => point.question === measuredQuestion)
@@ -368,9 +369,7 @@ export function App() {
             <p>{timingSentence(deskAnswer)}</p>
             <p>Model: {modelName(deskAnswer)}</p>
             {answerCost != null ? <p>Estimated {formatUsd(answerCost)} for this call.</p> : null}
-            {deskAnswer.grade ? (
-              <p>{deskAnswer.grade.pass ? "Matches the compiler." : "The rows differ from the compiler."}</p>
-            ) : null}
+            {deskAnswer.grade ? <p>{deskAnswer.grade.pass ? "Pass." : "The answer differs."}</p> : null}
             {totalCost != null ? <p>Estimated total {formatUsd(totalCost)}</p> : null}
             <pre>{deskAnswer.sql}</pre>
             {shownRows.length === 0 ? (
@@ -408,6 +407,7 @@ export function App() {
       <section className="load" aria-busy={busy} aria-label="Latency">
         <p className="outcome">
           <span className={conversion === "—" ? "conversion is-idle" : "conversion"}>{conversion}</span>
+          {verdict ? <span className={verdict === "Pass" ? "conversion" : "conversion fail"}>{verdict}</span> : null}
           {scored > 0 ? (
             <span className="pass-rate">
               {passed} of {EXAMPLES.length} passed

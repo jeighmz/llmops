@@ -231,6 +231,10 @@ td.num {
   color: var(--muted);
 }
 
+.conversion.fail {
+  color: var(--warn);
+}
+
 .conversion.is-idle {
   margin: 0;
   font-family: inherit;
