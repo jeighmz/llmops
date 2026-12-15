@@ -1,5 +1,4 @@
 import react from "@vitejs/plugin-react";
-import netlify from "@netlify/vite-plugin";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { defineConfig, type Plugin, type ViteDevServer } from "vite";
 
@@ -65,15 +64,7 @@ async function writeWeb(res: ServerResponse, web: Response): Promise<void> {
 }
 
 export default defineConfig({
-  plugins: [
-    apiPlugin(),
-    react(),
-    // The plugin's dev middleware sends every non-file request to the Netlify
-    // server, and local server emulation ignores `path`, so it swallows
-    // Vite's own /@vite/client. This app serves /api from its own middleware.
-    // Edge emulation also shells out to Deno with a flag this Deno rejects.
-    netlify({ middleware: false, edgeFunctions: { enabled: false } }),
-  ],
+  plugins: [apiPlugin(), react()],
   ssr: {
     external: ["openai"],
   },

@@ -2,8 +2,8 @@ import { DEFAULT_SLOTS } from "../shared/latency.ts";
 
 /**
  * Admission control for model slots. Extra callers wait here instead of
- * all hitting the generator at once. One process, one pool — on Netlify
- * Server that is one instance. A second instance has its own slots.
+ * all hitting the generator at once. One process, one pool. A second
+ * instance has its own slots.
  */
 export class SlotPool {
   private size: number;

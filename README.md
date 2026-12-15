@@ -73,6 +73,7 @@ Covers the compiler, the refusal of writes, and the queue: fewer slots produce a
 | `POST` | `/api/query` | `{ "question": "Average delay by flag" }` |
 | `POST` | `/api/load` | `{ "people": 12, "slots": 100, "question": "Which berth has the longest average delay?" }` |
 | `GET` | `/api/metrics` | Current pool, cache counts, and recent latency |
+| `GET` | `/health` | `{ "ok": true }` |
 | `GET` | `/api/health` | `{ "ok": true, "gateway": false, "budgetMs": 100, "pool": { ... } }` |
 
 `people` is clamped to 1–1,000 and `slots` to 1–200. A second load measurement while one is running returns 429.
@@ -83,12 +84,13 @@ Only a single `SELECT` or `WITH` is executed. Inserts, updates, deletes, and ext
 
 ## Deploy
 
-The site is a static page plus a [Netlify Server](https://docs.netlify.com/build/server/) process at `/api/*`. The server keeps the slot pool, the query cache, and the database in memory for the life of that instance. A second instance has its own pool.
+One Node process serves the page and `/api`. It keeps the slot pool, the query cache, and the database in memory for the life of that process. A second instance has its own pool.
+
+`render.yaml` is the Render Blueprint. Render builds with `npm ci --include=dev && npm run build` and starts with `npm start`. The process binds `0.0.0.0` and `PORT`. `GET /health` returns 200.
 
 ```bash
 npm run build
+PORT=3000 npm start
 ```
 
-`netlify.toml` builds with Node 24 and publishes `dist`. Do not add a `/* → /index.html` rewrite. It would swallow `/api` before the server sees it. This app is one page, so it does not need that rewrite.
-
-Link the repo to a Netlify site and deploy. On a credit-based plan, one production deploy turns on AI Gateway. Questions the compiler does not know can then be sent to the cheapest current OpenAI chat model. The load run still does not call it. Until the site is linked and deployed, `gateway` in `/api/health` stays `false` and unknown questions return the compiler hint.
+Questions the compiler does not know can be sent to the cheapest current OpenAI chat model when `OPENAI_BASE_URL` and `OPENAI_API_KEY` are set on the service. The load run does not call it. Without those variables, `gateway` in `/api/health` stays `false` and unknown questions return the compiler hint.
