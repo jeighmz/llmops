@@ -1,0 +1,268 @@
+Bench — design challenges and technical problems
+Harbor text-to-SQL desk, built as an LLMOps showcase for scalability and evaluations.
+
+The left side asks a question and shows the model, the SQL, and the cost of the run.
+The right side measures that same question under a shared slot pool.
+
+
+DESIGN CHALLENGES
+=================
+
+1. Showing many users without the chart being a guess
+Problem
+  A people slider has to show how latency changes as more people share a few model slots.
+  SQL itself finishes in a fraction of a millisecond, so an unbounded burst would only show
+  the provider's rate limit and a pile of 429s. Early versions also drew a stair-step from
+  a fixed 100 ms hold, which looked like a measurement when nobody had been measured yet.
+  The right panel was not even tied to the question on the left. It always timed one
+  canned question: "Which berth has the longest average delay?"
+
+Solution
+  Slots are a concurrency limit on generations, not on SQL. People past the slot count wait.
+  That wait is the curve. The chart draws the expected p95 for 25, 100, and 200 slots, with
+  a mark where people equals slots ("full pool"). Sweep fills those curves with a paced
+  queue and no model calls. Execute is the live run: one real model call per person, drawn
+  as a dot. The run measures the question that was just asked. A second measurement while
+  one is running returns 429.
+
+
+2. A 1,000-person run that was really one model call
+Problem
+  The point of the bench is concurrent users, each with their own runtime. The first load
+  path called the model once on Ask, then replayed that SQL for every simulated person and
+  held each slot for 100 ms. A slider at 1,000 produced one generation and a queue of
+  stand-ins. The dashboard showed about seven model requests because Ask had been clicked
+  seven times.
+
+Solution
+  Each person in a load run calls the model while holding a slot. Queue time is the wait
+  for a free slot. Slot time is that call's real runtime. SQL time is the local query.
+  Each log line is priced from that person's tokens. The total on the left is the sum of
+  those calls. Cache is a separate switch: the first person calls the model and everyone
+  else reuses that answer, so the cost drops to one call and p95 falls to the cache hit
+  once the pool is shared.
+
+
+3. The 100 ms stand-in
+Problem
+  Sweep and the expected curves need a service time or they have no height. Using a live
+  model for every point on three slot widths would bill a full generation per person just
+  to draw the queue. Leaving the number unexplained made the chart look invented.
+
+Solution
+  GENERATION_BUDGET_MS in shared/latency.ts is 100. It is a capacity assumption, not a
+  measurement of Luna or Terra. Up to one person per slot, p95 stays at one service time.
+  Past that it steps by another service time per wave, so the lines land on 100, 200, 300 ms
+  and the tests can check those steps. Sweep waits that same 100 ms, then runs the compiler
+  SQL, so the rings sit on the line that was computed from the same number. After Execute,
+  the live dot is real model time. The old stair drawn for every person count up to 1,000
+  was removed. The figure shows the last measured p95, or a dash until Execute records one.
+
+
+4. What the right panel is for
+Problem
+  The panel mixed queue timings, row counts ("8 rows"), and event-loop busy and delay
+  numbers. Those did not answer whether the text-to-SQL agent worked. Stripping the panel
+  down to model, SQL, and success also removed the latency story the showcase is for.
+  "0 of 5 passed", Sweep, and "full pool" were easy to read as one score.
+
+Solution
+  Left: the question, the model name, the SQL that model wrote, and the total cost.
+  Right: Success or Failure, Pass or Fail, the chart, p50, queue p50, SQL p50, and a
+  per-person log (total, queue, slot, SQL, that person's cost). No row count. No event-loop
+  numbers. The log resets when a new measurement starts, stays in person order, and shows
+  a spinner until that person's line arrives. Each row is one line.
+  Success means the SQL ran. Pass means the answer values match the question. "0 of 5
+  passed" counts only the five ready-made questions that have been asked and graded in
+  this page session. A typed question is not scored. Sweep is the paced stand-in. Full
+  pool is the vertical mark at people = slots. Execute does not start by itself.
+
+
+5. Grading a correct answer as a miss
+Problem
+  The compiler is the golden query: its SQL is executed on the seeded harbor tables and
+  the model's rows are compared to that result. The compiler's statements are wider than
+  the English question. "Which berth has the longest average delay?" returns all eight
+  berths with average delay and a call count. Grain returns the commodity name, the tons,
+  and the load count. Vessels that cannot fit return flag, type, draft, and length.
+  A model that returned Lay-by and 108.8 minutes, or only the tonnage, or only the vessel
+  names, failed with "The rows differ from the compiler." A hard match on every fetched
+  column treated a reasonable answer as wrong. A second idea, return the full row and let
+  another model summarize it, was dropped. That would spend another call and still would
+  not define what "correct" means.
+
+Solution
+  The compiler result stays the source of the numbers. The check only requires the values
+  the question asks for:
+    longest berth delay: the winning berth and its average
+    grain: the total tons
+    vessels that cannot fit: the set of names
+    delay by flag: each flag and its average
+    five longest waits: those vessels and their totals
+  Extra columns may be missing. A wrong number, a missing vessel, or a different winner
+  still fails. Column names and row order do not matter. Numbers compare to one decimal
+  place. The system prompt tells the model to select the noun the question names and the
+  value it asks for, so "longest delay" returns the berth and the average, not the berth
+  alone. The table on the desk stays whatever the model's SQL returned.
+
+
+6. Which model belongs on the desk
+Problem
+  The picker included Astra, the expensive model ($8 / $40 per million tokens). Every call
+  sends reasoning effort "none" so a text-to-SQL answer stays a single SQL statement.
+  Astra rejects that setting. The API returns HTTP 400 unsupported_value on
+  reasoning.effort before it writes anything. ask.ts replaced that error with
+  "The model did not answer," so the page never showed the 400. Astra was the wrong
+  comparison for a cost-and-queue demo anyway.
+
+Solution
+  The picker is the two cheaper models that accept effort "none":
+    gpt-6-luna, $0.10 input and $0.50 output per million tokens
+    gpt-6.1-terra, $1 and $5
+  Luna is the default. OPENAI_MODEL overrides the id. Without OPENAI_API_KEY, health
+  reports model null and both the desk and each load person fail with
+  "The model did not answer."
+
+
+7. The slider versus the points Sweep actually measures
+Problem
+  Sweep measures 1, 25, 100, 200, and 1,000 people. A free slider can sit on 12, or any
+  other count, so an Execute dot does not land on a sweep ring and the two series are
+  hard to compare.
+
+Solution
+  Free keeps any count from 1 to 1,000. Snap jumps to the nearest sweep count. Arrow keys
+  move one stop at a time while Snap is on.
+
+
+8. A harbor desk that still looked like a generic dashboard
+Problem
+  Tide color sat on every sample question. Spacing drifted off the 4px grid (5, 7, 10, 14,
+  18). Short captions ended with a period. On a phone the question and the log ran past
+  the right edge.
+
+Solution
+  The harbor palette, Newsreader, and the stair chart stayed. Tide is only the measured
+  point and the active slot. Sample questions are ink and underline on hover. Spacing is
+  on the 4px grid. Under 880px the question comes first, then the latency panel, and the
+  question field cannot force the page wider than the screen.
+
+
+TECHNICAL PROBLEMS
+==================
+
+1. The examples never called a model
+Problem
+  The five sample questions all compiled locally. writeSql ran only when the compiler
+  did not recognize the question, and only when a gateway base URL was set. The load path
+  never called a model. There was no pinned model id. The gateway catalog was asked, at
+  request time, for the cheapest OpenAI chat model, cached for 10 minutes.
+
+Solution
+  Ask on the desk always calls the model, including the five examples. The compiler still
+  exists as the grader's golden query and as Sweep's SQL. It does not fill in the SQL
+  shown for an Ask. The model id is gpt-6-luna unless OPENAI_MODEL is set.
+
+
+2. Netlify could not host the bench
+Problem
+  The slot pool, the query cache, and the database live in one process for the life of
+  that process. A second instance has its own pool. Serverless functions do not keep that
+  state. Locally, Netlify's edge-function emulator also crashed on a Deno flag and killed
+  the dev server. The production build then failed in tsc: slot counts are the union
+  25 | 100 | 200, so comparisons with 1 ("1 slot") were TS2367 and the build exited 2.
+  After the host change, the code still asked Netlify's model catalog which OpenAI model
+  to call, and still required OPENAI_BASE_URL. If that list was unreachable, a question
+  never reached OpenAI even with a key set.
+
+Solution
+  One Node process serves the page and /api (server/serve.ts). It binds 0.0.0.0 and PORT.
+  GET /health returns 200 without touching the database. render.yaml is the Render
+  blueprint: build npm ci --include=dev && npm run build, start npm start. The site is
+  https://llmops-ln3k.onrender.com. The singular "1 slot" labels were removed so the
+  production typecheck passes. Text-to-SQL calls OpenAI directly at
+  https://api.openai.com/v1. OPENAI_BASE_URL is not required. The free Render plan sleeps
+  and drops the in-memory pool, so the service runs on a paid instance. A sleeping or
+  restarted process starts from an empty cache and a freshly seeded database.
+
+
+3. The harbor data is not an external database
+Problem
+  Grading and the latency split need the same numbers every time, and the desk has to run
+  with no remote database. A live warehouse would make SQL time and the golden rows depend
+  on something outside the process.
+
+Solution
+  server/db.ts builds DatabaseSync(":memory:") on startup and fills it once. Eight berths
+  are fixed. Twenty-four vessels and 180 calls from 6 January through mid-March 2026 come
+  from a seeded generator, mulberry32(2026), with Mare hardcoded at 230 m and 14.2 m draft.
+  The last six calls stay alongside. Commodity follows the berth kind. Nothing is loaded
+  from a file or an API. Only a single SELECT or WITH is executed. Inserts, updates,
+  deletes, and extra statements are refused.
+
+
+4. Cost had to be a sum of real calls
+Problem
+  Pricing one Ask and multiplying by the people count reported a bill the run did not
+  incur, then later undercounted once each person called the model. Luna and Terra do not
+  share a rate.
+
+Solution
+  shared/cost.ts prices each call from that response's input and output tokens:
+  Luna at $0.10 / $0.50 per million, Terra at $1 / $5. The left-hand total is the sum of
+  the people in the run. With cache on, that sum is one generation.
+
+
+5. A measurement could start by accident and could stack
+Problem
+  Moving the people slider or the slot buttons started a live run immediately. Once each
+  person called the model, dragging the slider was a bill. Two overlapping runs would also
+  share one in-memory pool and mix their queue times.
+
+Solution
+  A load run starts only from Execute. While it is running the button reads Running and
+  ignores another click. The server rejects a second measurement with 429,
+  "A measurement is already running." People and slots are clamped: people 1–1,000,
+  slots to 25, 100, or 200. Question and load routes are also rate-limited per IP.
+
+
+6. The pass check and the prompt disagreed about a good answer
+Problem
+  sameRows required every cell in the model's rows to equal every cell in the compiler's
+  rows. The first sample then failed when the model named the berth and left out the delay,
+  and also failed when it returned only the winning berth and the delay, because the
+  compiler had fetched the other seven berths and a call count.
+
+Solution
+  answersQuestion in server/grade.ts passes when the model's rows carry the values the
+  question asks for and no lined-up value disagrees. Missing extra columns still pass.
+  The system prompt in server/model.ts says: select the noun the question names and the
+  value it asks for. Reply with SQL only. Both sides now mean the same thing: the noun
+  and the number the question asked for.
+
+
+7. Errors from the model were flattened
+Problem
+  Any failure inside writeSql, including Astra's HTTP 400 on reasoning effort, became
+  "The model did not answer." The desk could not tell a missing key from a rejected
+  parameter from a model that returned prose instead of SQL.
+
+Solution
+  Astra was removed so the request the desk sends is one the remaining models accept.
+  A missing key is visible on /api/health as model: null. The user-facing failure string
+  is still the same short line. The parameter mismatch itself is gone because Luna and
+  Terra accept reasoning effort "none".
+
+
+8. Dev-server and preview restarts
+Problem
+  The first dev server died when the Netlify edge emulator crashed. A later restart failed
+  because Vite already had a server on localhost, and that process did not answer on
+  127.0.0.1. Preview restarts left extra processes after the UI checks.
+
+Solution
+  The edge-emulator path was turned off for local dev. The app is opened at
+  http://127.0.0.1:5173/ under Vite, and production is the single Node process on PORT.
+  Leftover preview processes were stopped after the checks. npm test covers the compiler,
+  the refusal of writes, the looser grade, cost, and the queue: fewer slots produce a
+  higher p95 while SQL stays cheap.
